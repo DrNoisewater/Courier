@@ -31,6 +31,7 @@ type UI struct {
 	token string
 	port  int
 	quit  chan struct{}
+	tray  bool
 }
 
 func NewUI(node *Node, port int, dataDir string) (*UI, error) {
@@ -64,6 +65,16 @@ func (u *UI) Handler() http.Handler {
 	mux.HandleFunc("POST /api/friends", u.addFriend)
 	mux.HandleFunc("POST /api/friends/remove", u.removeFriend)
 	mux.HandleFunc("POST /api/relay", u.setRelay)
+	mux.HandleFunc("POST /api/pick-folder", u.pickFolder)
+	mux.HandleFunc("POST /api/share", u.setShare)
+	mux.HandleFunc("POST /api/share/confirm", u.shareAction)
+	mux.HandleFunc("POST /api/share/open", u.shareAction)
+	mux.HandleFunc("POST /api/share/sync", u.shareAction)
+	mux.HandleFunc("POST /api/autostart", u.setAutostart)
+	mux.HandleFunc("GET /favicon.png", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		w.Write(faviconOnce())
+	})
 	mux.HandleFunc("POST /api/invite/new", func(w http.ResponseWriter, r *http.Request) {
 		u.node.store.Update(func(c *Config) error { c.PairSecret = randomHex(16); return nil })
 		writeJSON(w, 200, map[string]bool{"ok": true})
@@ -138,16 +149,18 @@ func (u *UI) state(w http.ResponseWriter, r *http.Request) {
 	cfg := u.node.store.Get()
 	addr := u.node.MyAddr()
 	type friendOut struct {
-		Name        string `json:"name"`
-		Key         string `json:"key"`
-		Addr        string `json:"addr"`
-		Pending     bool   `json:"pending"`
-		Fingerprint string `json:"fingerprint"`
+		Name        string     `json:"name"`
+		Key         string     `json:"key"`
+		Addr        string     `json:"addr"`
+		Pending     bool       `json:"pending"`
+		Fingerprint string     `json:"fingerprint"`
+		Share       *Share     `json:"share"`
+		Sync        SyncStatus `json:"sync"`
 		Status
 	}
 	friends := []friendOut{}
 	for _, f := range cfg.Friends {
-		friends = append(friends, friendOut{f.Name, f.Key, f.Addr, f.PairSecret != "", fingerprint(f.Key), u.node.Status(f.Key)})
+		friends = append(friends, friendOut{f.Name, f.Key, f.Addr, f.PairSecret != "", fingerprint(f.Key), f.Share, u.node.SyncStatusFor(f.Key), u.node.Status(f.Key)})
 	}
 	relayOK, relayErr := u.node.RelayState()
 	var relay map[string]any
@@ -156,16 +169,21 @@ func (u *UI) state(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{
 		"me": map[string]any{
-			"name":        cfg.Name,
-			"key":         u.node.id.Key,
-			"fingerprint": fingerprint(u.node.id.Key),
-			"invite":      u.node.Invite(),
-			"relay":       relay,
-			"addr":        addr,
-			"advertise":   cfg.Advertise,
-			"detected":    detectAddress(cfg.Port),
-			"port":        cfg.Port,
-			"receiveDir":  cfg.ReceiveDir,
+			"name":          cfg.Name,
+			"key":           u.node.id.Key,
+			"fingerprint":   fingerprint(u.node.id.Key),
+			"invite":        u.node.Invite(),
+			"relay":         relay,
+			"addr":          addr,
+			"advertise":     cfg.Advertise,
+			"detected":      detectAddress(cfg.Port),
+			"port":          cfg.Port,
+			"receiveDir":    cfg.ReceiveDir,
+			"tray":          u.tray,
+			"picker":        pickerSupported,
+			"autostart":     map[string]bool{"supported": autostartSupported, "enabled": autostartSupported && autostartEnabled()},
+			"defaultIgnore": defaultIgnore,
+			"home":          homeDir(),
 		},
 		"friends":  friends,
 		"events":   u.node.Events(),
@@ -246,7 +264,8 @@ func (u *UI) addFriend(w http.ResponseWriter, r *http.Request) {
 			adoptedRelay = true
 		}
 		for i := range c.Friends {
-			if c.Friends[i].Key == f.Key { // re-adding updates address/name
+			if c.Friends[i].Key == f.Key { // re-adding updates address/name, keeps the share
+				f.Share = c.Friends[i].Share
 				c.Friends[i] = f
 				return nil
 			}
@@ -301,6 +320,7 @@ func (u *UI) setRelay(w http.ResponseWriter, r *http.Request) {
 
 func (u *UI) removeFriend(w http.ResponseWriter, r *http.Request) {
 	key := r.URL.Query().Get("key")
+	u.node.forgetShare(key)
 	err := u.node.store.Update(func(c *Config) error {
 		out := c.Friends[:0]
 		for _, f := range c.Friends {
@@ -375,6 +395,155 @@ func (u *UI) text(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := u.node.SendText(in.Key, in.Text); err != nil {
 		sendErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func homeDir() string { h, _ := os.UserHomeDir(); return h }
+
+func (u *UI) pickFolder(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Start string `json:"start"`
+		Title string `json:"title"`
+	}
+	json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in)
+	if !pickerSupported {
+		writeErr(w, http.StatusNotImplemented, errors.New("unsupported"))
+		return
+	}
+	if in.Title == "" {
+		in.Title = "Choose a folder"
+	}
+	p, err := pickFolder(in.Start, in.Title)
+	if err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"path": p, "cancelled": p == ""})
+}
+
+// setShare sets (or with an empty path, stops) the shared folder for a friend.
+func (u *UI) setShare(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Key    string   `json:"key"`
+		Path   string   `json:"path"`
+		Ignore []string `json:"ignore"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	f, ok := u.node.store.FriendByKey(in.Key)
+	if !ok {
+		writeErr(w, 404, errors.New("unknown friend"))
+		return
+	}
+	path := strings.TrimSpace(in.Path)
+	if path == "" {
+		u.node.forgetShare(f.Key)
+		u.node.store.Update(func(c *Config) error {
+			for i := range c.Friends {
+				if c.Friends[i].Key == f.Key {
+					c.Friends[i].Share = nil
+				}
+			}
+			return nil
+		})
+		writeJSON(w, 200, map[string]bool{"ok": true})
+		return
+	}
+	var ignore []string
+	for _, p := range in.Ignore {
+		if p = strings.TrimSpace(p); p != "" {
+			if _, err := filepath.Match(p, "x"); err != nil {
+				writeErr(w, 400, fmt.Errorf("bad ignore pattern %q", p))
+				return
+			}
+			ignore = append(ignore, p)
+		}
+	}
+	if err := u.validateSharePath(f.Key, path); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	path = filepath.Clean(path)
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		writeErr(w, 400, fmt.Errorf("can't use that folder: %w", err))
+		return
+	}
+	err := u.node.store.Update(func(c *Config) error {
+		for i := range c.Friends {
+			if c.Friends[i].Key == f.Key {
+				c.Friends[i].Share = &Share{Path: path, Ignore: ignore}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+	u.node.kickSync(f.Key)
+	if nf, ok := u.node.store.FriendByKey(f.Key); ok {
+		go u.node.poke(nf) // so their app notices right away
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// validateSharePath refuses folders that would sync into themselves or
+// into Courier's own data.
+func (u *UI) validateSharePath(key, p string) error {
+	if !filepath.IsAbs(p) {
+		return errors.New("choose a full folder path (like D:\\Projects\\Shared)")
+	}
+	p = filepath.Clean(p)
+	overlaps := func(a, b string) bool {
+		a, b = strings.ToLower(filepath.Clean(a)), strings.ToLower(filepath.Clean(b))
+		return a == b || within(a, b) || within(b, a)
+	}
+	cfg := u.node.store.Get()
+	if u.node.dataDir != "" && overlaps(p, u.node.dataDir) {
+		return errors.New("that folder contains Courier's own settings — choose another")
+	}
+	if overlaps(p, cfg.ReceiveDir) {
+		return errors.New("that overlaps your \"received files\" folder — choose a separate folder")
+	}
+	for _, f := range cfg.Friends {
+		if f.Key != key && f.Share != nil && overlaps(p, f.Share.Path) {
+			return fmt.Errorf("that overlaps the folder you share with %s — each friend needs a separate folder", f.Name)
+		}
+	}
+	return nil
+}
+
+func (u *UI) shareAction(w http.ResponseWriter, r *http.Request) {
+	f, ok := u.node.store.FriendByKey(r.URL.Query().Get("key"))
+	if !ok || f.Share == nil {
+		writeErr(w, 404, errors.New("no shared folder with that friend"))
+		return
+	}
+	switch r.URL.Path {
+	case "/api/share/confirm":
+		u.node.AllowMassDelete(f)
+	case "/api/share/open":
+		if err := openPath(f.Share.Path); err != nil {
+			writeErr(w, 500, err)
+			return
+		}
+	case "/api/share/sync":
+		u.node.kickSync(f.Key)
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (u *UI) setAutostart(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Enabled bool `json:"enabled"`
+	}
+	json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&in)
+	if err := setAutostart(in.Enabled); err != nil {
+		writeErr(w, 400, err)
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})

@@ -31,16 +31,40 @@ Each invite code works **once**. After it's used, a fresh code appears for the n
 
 Received files go to `Courier Received\<friend's name>\`. Both of you need Courier open to transfer.
 
+## Shared folders (two-way sync)
+
+Every friend card has a **📁 Shared folder** section. Each of you picks a folder **or a whole drive** on your own PC, using Windows' folder picker, and Courier keeps the two mirrored:
+
+- Files you add, change or delete appear on your friend's PC, and theirs on yours. Changes go out within about 5 seconds while you're both online. Anything that happened while one of you was offline syncs when you're both back.
+- **Deleted files are never erased.** They go to `.courier-trash\<date>\` inside the shared folder.
+- **Both edited the same file?** Both versions are kept. The newer edit keeps the name, and the other becomes `name (conflict Alex 2026-12-03 1215).ext` on both PCs.
+- **Edited vs. deleted:** the edit wins and the file comes back.
+- **Safety stops:** if the folder disappears (unplugged drive, renamed folder) or is suddenly empty, sync pauses instead of deleting your friend's files. If your friend deleted more than half the files, you'll be asked before it happens on your side.
+- Skipped by default: `.git`, `node_modules`, `__pycache__`, `.venv`, `.vs`, `.idea`, temp files, and Windows system folders such as `$RECYCLE.BIN`.
+- Links (symlinks) are never followed, and nothing is ever written outside the folder you picked.
+
+When your friend shares a folder with you, their card lights up with **"Choose where to put it…"**.
+
+> Tip for code: share the project folder but use git for history. Two people editing the same file at the same moment produces conflict copies, which keep both versions but are annoying to merge by hand.
+
+## Windows integration
+
+- **Tray icon.** Courier runs quietly in the system tray with no console window. Left-click opens it; right-click gives **Open Courier**, **Open received folder**, **Start with Windows**, and **Quit**.
+- **Start with Windows** (tray menu or Settings) starts Courier in the background at login, so your friend can always reach you.
+- **Windows notifications** for received files (one per batch), messages, new friends, and shared-folder updates.
+- Double-clicking `Courier.exe` while it's already running just opens it.
+- Logs are kept in `%AppData%\Courier\courier.log`.
+
 ## Features
 
-- **Drag and drop files or whole folders.** Coding junk like `.git` and `node_modules` is skipped by default.
+- **Drag and drop files or whole folders.** Up to 3 files upload at once, over connections that get reused, so a folder of 500 small files takes seconds, not minutes. Coding junk like `.git` and `node_modules` is skipped by default.
 - **Resumable transfers.** If the connection drops, Wi-Fi blips, or your friend closes Courier, it retries automatically and continues from the last verified 4 MB chunk. Sending the same file again later also resumes. Unfinished partial files are cleaned up after 7 days.
 - **Automatic retry.** Courier keeps retrying for about 35 minutes while your friend is offline, so you can queue files and walk away.
 - **Free-space check.** Your friend's PC refuses a file it doesn't have room for before any data is sent, instead of filling the disk partway through.
 - **Stays awake.** Windows won't go to sleep while a transfer is running.
 - **Speed and time left** on every transfer, plus a **Cancel** button.
 - **Messages and snippets.** Send links, commands, or code to each other, with a one-click Copy. They're shown as plain text, never run or rendered.
-- **Desktop notifications** when files, messages, or new friends arrive. These need the Courier tab to stay open in your browser.
+- **Notifications** when files, messages, or new friends arrive: from the tray on Windows, and from the browser tab elsewhere.
 
 ## How it's secured
 
@@ -68,10 +92,10 @@ Requires Go 1.24 or newer. There are no third-party dependencies.
 
 ```sh
 go test ./...
-GOOS=windows GOARCH=amd64 go build -o Courier.exe .
+GOOS=windows GOARCH=amd64 go build -ldflags "-H windowsgui" -o Courier.exe .
 ```
 
-Pushing a tag like `v0.3.0` builds Windows, macOS and Linux binaries and attaches them to a GitHub release. `Courier relay` runs the relay without Docker.
+Pushing a tag like `v0.4.0` builds Windows, macOS and Linux binaries and attaches them to a GitHub release. `Courier relay` runs the relay without Docker.
 
 ## Layout
 
@@ -80,6 +104,9 @@ main.go       startup
 identity.go   keys, certificates, invite codes
 node.go       friend-to-friend protocol: pairing, send, receive, routing
 relay.go      relay server and client
+transfer.go   resumable chunked transfers, connection pool, messages
+sync.go       shared folder sync engine
+tray_windows.go  tray icon, notifications, folder picker, start with Windows
 paths.go      safe file name handling
 config.go     settings file
 web.go        local control panel API
@@ -89,8 +116,8 @@ Dockerfile, docker-compose.yml   relay for your homelab
 
 ## Ideas for next versions
 
-- Tray icon and start with Windows, instead of a console window
-- Shared folder sync (a project folder that stays mirrored on both PCs)
-- Send several small files over one connection, for folders with thousands of files
+- Edit the ignore list from the UI. It's already stored per share in `config.json`.
+- A "restore from trash" button
 - Optional "ask before accepting" for big files
 - Message history that survives restarts
+- Share a folder with more than one friend

@@ -14,6 +14,7 @@ type Friend struct {
 	Key        string `json:"key"`
 	Addr       string `json:"addr,omitempty"`
 	PairSecret string `json:"pairSecret,omitempty"` // set until they've added us back
+	Share      *Share `json:"share,omitempty"`      // shared folder synced with this friend
 }
 
 type Config struct {
@@ -78,6 +79,13 @@ func (s *Store) Get() Config {
 	defer s.mu.RUnlock()
 	c := s.cfg
 	c.Friends = append([]Friend(nil), s.cfg.Friends...)
+	for i := range c.Friends {
+		if c.Friends[i].Share != nil {
+			sh := *c.Friends[i].Share
+			sh.Ignore = append([]string(nil), sh.Ignore...)
+			c.Friends[i].Share = &sh
+		}
+	}
 	if s.cfg.Relay != nil {
 		r := *s.cfg.Relay
 		c.Relay = &r
@@ -106,6 +114,10 @@ func (s *Store) FriendByKey(key string) (Friend, bool) {
 	defer s.mu.RUnlock()
 	for _, f := range s.cfg.Friends {
 		if f.Key == key {
+			if f.Share != nil {
+				sh := *f.Share
+				f.Share = &sh
+			}
 			return f, true
 		}
 	}

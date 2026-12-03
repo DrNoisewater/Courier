@@ -24,6 +24,7 @@ func newTestNode(t *testing.T, name string) *Node {
 	}
 	st.Update(func(c *Config) error { c.Name = name; c.ReceiveDir = filepath.Join(dir, "recv"); return nil })
 	n := NewNode(id, st)
+	n.dataDir = dir
 	if err := n.Listen("127.0.0.1:0"); err != nil {
 		t.Fatal(err)
 	}

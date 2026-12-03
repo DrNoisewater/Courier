@@ -6,7 +6,7 @@
 body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
 header { display: flex; align-items: center; gap: 16px; padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 2; }
 .brand { font-weight: 700; font-size: 18px; }
-.logo { color: var(--accent); }
+.logo { width: 22px; height: 22px; vertical-align: -4px; }
 .me { display: flex; gap: 10px; align-items: center; color: var(--muted); flex: 1; }
 .hdr-actions { display: flex; gap: 8px; }
 main { display: grid; grid-template-columns: 1fr 360px; gap: 20px; padding: 20px; max-width: 1200px; margin: 0 auto; }
@@ -62,3 +62,15 @@ details summary { cursor: pointer; color: var(--muted); font-size: 12px; margin:
 .mhead { display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--muted); }
 .mhead .who { flex: 1; }
 .messages pre { margin: 6px 0 0; white-space: pre-wrap; word-break: break-word; font: 12px ui-monospace, Consolas, monospace; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px; max-height: 240px; overflow: auto; }
+.share { margin-top: 10px; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: rgba(91,157,255,.04); }
+.share.highlight { border-color: var(--accent); background: rgba(91,157,255,.12); }
+.share-head { display: flex; gap: 10px; align-items: baseline; }
+.share-title { font-weight: 600; font-size: 13px; }
+.share-state { font-size: 12px; color: var(--muted); }
+.share-state.ok { color: var(--ok); } .share-state.err { color: var(--bad); } .share-state.busy { color: var(--accent); } .share-state.warn { color: #f5b14c; }
+.share-path { font: 12px ui-monospace, Consolas, monospace; color: var(--text); margin-top: 4px; word-break: break-all; }
+.share-msg { font-size: 12px; color: var(--muted); margin-top: 4px; }
+.share-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.warnbtn { background: #f5b14c; color: #1b1b1b; }
+.row input { margin: 4px 0; }
+.sync { color: #b48cff; }

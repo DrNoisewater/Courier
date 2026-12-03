@@ -43,6 +43,8 @@ type reply struct {
 	Name   string `json:"name,omitempty"`
 	Saved  string `json:"saved,omitempty"`
 	Offset int64  `json:"offset,omitempty"` // file: bytes already received
+	Size   int64  `json:"size,omitempty"`   // get/index: bytes that follow
+	Share  bool   `json:"share,omitempty"`  // hello: they've set up a shared folder with you
 }
 
 type Status struct {
@@ -77,12 +79,21 @@ type Node struct {
 	relayKick chan struct{}
 
 	outgoing map[string]*outgoing // offered transfers waiting for their data
-	messages []Message
-	active   int // transfers in progress (keeps the PC awake)
+	pool     map[string][]*peerConn
+	dataDir  string
+	notify   func(title, body string) // tray balloon; nil when unavailable
+
+	shares      map[string]*shareState
+	syncStat    map[string]*SyncStatus
+	syncKick    chan string
+	pendingNote map[string][]string
+	messages    []Message
+	active      int // transfers in progress (keeps the PC awake)
 }
 
 func NewNode(id *Identity, store *Store) *Node {
-	return &Node{id: id, store: store, status: map[string]Status{}, route: map[string]string{}, relayKick: make(chan struct{}, 1), outgoing: map[string]*outgoing{}}
+	return &Node{id: id, store: store, status: map[string]Status{}, route: map[string]string{}, relayKick: make(chan struct{}, 1), outgoing: map[string]*outgoing{},
+		pool: map[string][]*peerConn{}, shares: map[string]*shareState{}, syncStat: map[string]*SyncStatus{}, syncKick: make(chan string, 32)}
 }
 
 // MyAddr is the direct address advertised in invite codes.
@@ -193,31 +204,66 @@ func (n *Node) handle(c *tls.Conn) {
 	key, _ := peerKey([][]byte{c.ConnectionState().PeerCertificates[0].Raw})
 	ic := idleConn{c}
 	br := bufio.NewReaderSize(ic, 4096)
-	enc := json.NewEncoder(ic)
-	var h header
-	if err := readJSON(br, &h); err != nil {
-		return
+	bw := bufio.NewWriterSize(ic, chunkSize+64)
+	enc := json.NewEncoder(flushWriter{bw})
+	// One connection carries many requests (folder sends, sync), so loop
+	// until the peer hangs up or goes idle.
+	for {
+		var h header
+		if err := readJSON(br, &h); err != nil {
+			return
+		}
+		if h.Type == "pair" {
+			n.acceptPair(enc, key, h)
+			return
+		}
+		friend, ok := n.store.FriendByKey(key) // re-checked every request: removal takes effect at once
+		if !ok {
+			log.Printf("refused %q request from unknown device %s", h.Type, fingerprint(key))
+			return
+		}
+		n.setStatus(key, true, "")
+		keep := true
+		switch h.Type {
+		case "hello":
+			enc.Encode(reply{OK: true, Name: n.store.Get().Name, Share: friend.Share != nil})
+		case "file":
+			keep = n.receiveFile(br, enc, friend, h)
+		case "text":
+			keep = n.receiveText(br, enc, friend, h)
+		case "index":
+			keep = n.serveIndex(bw, enc, friend)
+		case "get":
+			keep = n.serveGet(bw, enc, friend, h)
+		case "poke":
+			enc.Encode(reply{OK: true})
+			if friend.Share == nil {
+				// They're sharing a folder with us but we haven't picked where it goes.
+				if !n.SyncStatusFor(friend.Key).RemoteShare && n.notify != nil {
+					n.notify(friend.Name+" shared a folder with you", "Open Courier to choose where it goes on your PC.")
+				}
+				n.setRemoteShare(friend.Key, true)
+			} else {
+				n.kickSync(friend.Key)
+			}
+		default:
+			enc.Encode(reply{Error: "unknown request"})
+		}
+		if !keep {
+			return
+		}
 	}
-	if h.Type == "pair" {
-		n.acceptPair(enc, key, h)
-		return
+}
+
+// flushWriter flushes after each JSON reply so it isn't stuck in the buffer.
+type flushWriter struct{ w *bufio.Writer }
+
+func (f flushWriter) Write(p []byte) (int, error) {
+	n, err := f.w.Write(p)
+	if err == nil {
+		err = f.w.Flush()
 	}
-	friend, ok := n.store.FriendByKey(key)
-	if !ok {
-		log.Printf("refused %q request from unknown device %s", h.Type, fingerprint(key))
-		return
-	}
-	n.setStatus(key, true, "")
-	switch h.Type {
-	case "hello":
-		enc.Encode(reply{OK: true, Name: n.store.Get().Name})
-	case "file":
-		n.receiveFile(br, enc, friend, h)
-	case "text":
-		n.receiveText(br, enc, friend, h)
-	default:
-		enc.Encode(reply{Error: "unknown request"})
-	}
+	return n, err
 }
 
 // dial reaches a friend directly if possible (same network / Tailscale /
@@ -356,6 +402,7 @@ func (n *Node) Ping(f Friend) {
 	var rp reply
 	if readJSON(bufio.NewReader(ic), &rp) == nil && rp.OK {
 		n.setStatus(f.Key, true, rp.Name)
+		n.setRemoteShare(f.Key, rp.Share)
 	} else {
 		n.setStatus(f.Key, false, "")
 	}

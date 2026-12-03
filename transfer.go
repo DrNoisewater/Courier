@@ -59,11 +59,13 @@ type Message struct {
 
 // ───────────────────────────── receiving ─────────────────────────────
 
-func (n *Node) receiveFile(br *bufio.Reader, enc *json.Encoder, friend Friend, h header) {
+func (n *Node) receiveFile(br *bufio.Reader, enc *json.Encoder, friend Friend, h header) (keep bool) {
 	ev := Event{Time: time.Now(), Dir: "in", Friend: friend.Name, Name: h.Name, Size: h.Size}
+	keep = true
 	fail := func(err error, tell bool) {
 		log.Printf("receive %q from %s: %v", h.Name, friend.Name, err)
 		if !tell {
+			keep = false
 			return // interrupted: the sender retries and resumes, so don't log a failure
 		}
 		enc.Encode(reply{Error: err.Error()})
@@ -142,30 +144,14 @@ func (n *Node) receiveFile(br *bufio.Reader, enc *json.Encoder, friend Friend, h
 		log.Printf("resuming %q from %s at %s", rel, friend.Name, humanSize(uint64(offset)))
 	}
 
-	buf := make([]byte, chunkSize)
-	var sum [32]byte
-	for chunks := 0; offset < h.Size; chunks++ {
-		l := min(int64(chunkSize), h.Size-offset)
-		if _, err := io.ReadFull(br, buf[:l]); err != nil {
-			fail(fmt.Errorf("interrupted at %s — will resume", humanSize(uint64(offset))), false)
-			return
+	if _, err := readChunks(br, part, offset, h.Size); err != nil {
+		var re remoteError
+		if errors.As(err, &re) {
+			fail(err, true)
+		} else {
+			fail(fmt.Errorf("interrupted — will resume: %w", err), false)
 		}
-		if _, err := io.ReadFull(br, sum[:]); err != nil {
-			fail(fmt.Errorf("interrupted at %s — will resume", humanSize(uint64(offset))), false)
-			return
-		}
-		if sha256.Sum256(buf[:l]) != sum {
-			fail(errors.New("data corrupted in transit — retry to continue"), true)
-			return
-		}
-		if _, err := part.Write(buf[:l]); err != nil {
-			fail(remoteError{"can't write file: " + err.Error()}, true)
-			return
-		}
-		offset += l
-		if chunks%16 == 15 {
-			part.Sync() // make progress durable every 64 MiB
-		}
+		return
 	}
 	if err := part.Close(); err != nil {
 		fail(err, true)
@@ -181,41 +167,188 @@ func (n *Node) receiveFile(br *bufio.Reader, enc *json.Encoder, friend Friend, h
 	enc.Encode(reply{OK: true, Saved: filepath.ToSlash(rp)})
 	ev.OK, ev.Name = true, filepath.ToSlash(rp)
 	n.addEvent(ev)
+	n.notifyReceived(friend.Name, ev.Name)
 	log.Printf("received %s from %s (%s)", final, friend.Name, humanSize(uint64(h.Size)))
+	return true
 }
 
-func (n *Node) receiveText(br *bufio.Reader, enc *json.Encoder, friend Friend, h header) {
+func (n *Node) receiveText(br *bufio.Reader, enc *json.Encoder, friend Friend, h header) bool {
 	if h.Size < 0 || h.Size > maxText {
 		enc.Encode(reply{Error: "message too long"})
-		return
+		return false
 	}
 	b := make([]byte, h.Size)
 	if _, err := io.ReadFull(br, b); err != nil {
-		return
+		return false
 	}
 	if !utf8.Valid(b) {
 		enc.Encode(reply{Error: "message isn't valid text"})
-		return
+		return true
 	}
 	n.addMessage(Message{Time: time.Now(), Dir: "in", Friend: friend.Name, Key: friend.Key, Text: string(b)})
+	if n.notify != nil {
+		body := string(b)
+		if r := []rune(body); len(r) > 120 {
+			body = string(r[:120]) + "…"
+		}
+		n.notify("Message from "+friend.Name, body)
+	}
 	enc.Encode(reply{OK: true})
+	return true
+}
+
+// readChunks reads verified chunks from offset up to size into out.
+// A corrupt chunk is a remoteError (retrying from scratch won't help the
+// same bytes); a short read means the connection dropped.
+func readChunks(br *bufio.Reader, out io.Writer, offset, size int64) (int64, error) {
+	buf := make([]byte, chunkSize)
+	var sum [32]byte
+	sync, _ := out.(interface{ Sync() error })
+	for chunks := 0; offset < size; chunks++ {
+		l := min(int64(chunkSize), size-offset)
+		if _, err := io.ReadFull(br, buf[:l]); err != nil {
+			return offset, err
+		}
+		if _, err := io.ReadFull(br, sum[:]); err != nil {
+			return offset, err
+		}
+		if sha256.Sum256(buf[:l]) != sum {
+			return offset, remoteError{"data corrupted in transit — retry to continue"}
+		}
+		if _, err := out.Write(buf[:l]); err != nil {
+			return offset, remoteError{"can't write file: " + err.Error()}
+		}
+		offset += l
+		if sync != nil && chunks%16 == 15 {
+			sync.Sync() // make progress durable every 64 MiB
+		}
+	}
+	return offset, nil
+}
+
+// writeChunks sends length bytes from r as verified chunks.
+func writeChunks(w *bufio.Writer, r io.Reader, length int64) error {
+	buf := make([]byte, chunkSize)
+	for sent := int64(0); sent < length; {
+		l := min(int64(chunkSize), length-sent)
+		if _, err := io.ReadFull(r, buf[:l]); err != nil {
+			return fmt.Errorf("reading file: %w", err) // e.g. browser upload dropped: retryable
+		}
+		sum := sha256.Sum256(buf[:l])
+		if _, err := w.Write(buf[:l]); err != nil {
+			return err
+		}
+		if _, err := w.Write(sum[:]); err != nil {
+			return err
+		}
+		sent += l
+	}
+	return w.Flush()
+}
+
+// ───────────────────────────── connection pool ─────────────────────────────
+
+// peerConn is an authenticated connection to a friend that can be reused
+// for many requests — sending a folder of 2,000 files shouldn't cost 2,000
+// TLS (and relay) handshakes.
+type peerConn struct {
+	c     interface{ Close() error }
+	br    *bufio.Reader
+	bw    *bufio.Writer
+	enc   *json.Encoder
+	fresh bool
+	until time.Time
+}
+
+const poolIdle = 25 * time.Second // below the server's 60s idle timeout
+
+func (n *Node) getConn(f Friend) (*peerConn, error) {
+	n.mu.Lock()
+	for len(n.pool[f.Key]) > 0 {
+		l := len(n.pool[f.Key])
+		pc := n.pool[f.Key][l-1]
+		n.pool[f.Key] = n.pool[f.Key][:l-1]
+		if time.Now().Before(pc.until) {
+			n.mu.Unlock()
+			pc.fresh = false
+			return pc, nil
+		}
+		pc.c.Close()
+	}
+	n.mu.Unlock()
+	c, err := n.dial(f, 10*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	n.setStatus(f.Key, true, "")
+	ic := idleConn{c}
+	bw := bufio.NewWriterSize(ic, chunkSize+64)
+	return &peerConn{c: c, br: bufio.NewReaderSize(ic, 4096), bw: bw, enc: json.NewEncoder(flushWriter{bw}), fresh: true}, nil
+}
+
+func (n *Node) putConn(key string, pc *peerConn) {
+	pc.until = time.Now().Add(poolIdle)
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if len(n.pool[key]) >= 6 {
+		pc.c.Close()
+		return
+	}
+	n.pool[key] = append(n.pool[key], pc)
+}
+
+// request sends a header and reads the reply, transparently redialing once
+// if a pooled connection turned out to be dead.
+func (n *Node) request(f Friend, h header) (*peerConn, reply, error) {
+	for attempt := 0; ; attempt++ {
+		pc, err := n.getConn(f)
+		if err != nil {
+			return nil, reply{}, err
+		}
+		var rp reply
+		err = pc.enc.Encode(h)
+		if err == nil {
+			err = readJSON(pc.br, &rp)
+		}
+		if err == nil {
+			return pc, rp, nil
+		}
+		pc.c.Close()
+		if pc.fresh || attempt > 0 {
+			return nil, reply{}, fmt.Errorf("no answer from %s: %w", f.Name, err)
+		}
+	}
+}
+
+func (n *Node) closeIdle() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for k, list := range n.pool {
+		keep := list[:0]
+		for _, pc := range list {
+			if time.Now().Before(pc.until) {
+				keep = append(keep, pc)
+			} else {
+				pc.c.Close()
+			}
+		}
+		n.pool[k] = keep
+	}
 }
 
 // ───────────────────────────── sending ─────────────────────────────
 
 type outgoing struct {
 	f       Friend
-	conn    interface{ Close() error }
-	rw      io.Writer
-	br      *bufio.Reader
+	pc      *peerConn
 	name    string
 	size    int64
 	offset  int64
 	expires *time.Timer
 }
 
-// OfferFile connects to the friend and asks how much of this file they
-// already have. Stream the rest with StreamFile(token, …).
+// OfferFile asks the friend how much of this file they already have.
+// Stream the rest with StreamFile(token, …).
 func (n *Node) OfferFile(key, name, id string, size int64) (token string, offset int64, err error) {
 	f, ok := n.store.FriendByKey(key)
 	if !ok {
@@ -234,31 +367,19 @@ func (n *Node) OfferFile(key, name, id string, size int64) (token string, offset
 	if id != "" && !transferID.MatchString(id) {
 		return fail(remoteError{"bad transfer id"})
 	}
-	c, err := n.dial(f, 10*time.Second)
+	pc, rp, err := n.request(f, header{Type: "file", Name: rel, Size: size, ID: id})
 	if err != nil {
 		return fail(err)
 	}
-	n.setStatus(f.Key, true, "")
-	ic := idleConn{c}
-	br := bufio.NewReaderSize(ic, 4096)
-	if err := json.NewEncoder(ic).Encode(header{Type: "file", Name: rel, Size: size, ID: id}); err != nil {
-		c.Close()
-		return fail(err)
-	}
-	var rp reply
-	if err := readJSON(br, &rp); err != nil {
-		c.Close()
-		return fail(fmt.Errorf("no answer from %s: %w", f.Name, err))
-	}
 	if !rp.OK {
-		c.Close()
+		n.putConn(f.Key, pc) // a refusal leaves the connection usable
 		return fail(remoteError{rp.Error})
 	}
 	token = randomHex(16)
-	o := &outgoing{f: f, conn: c, rw: ic, br: br, name: rel, size: size, offset: rp.Offset}
+	o := &outgoing{f: f, pc: pc, name: rel, size: size, offset: rp.Offset}
 	o.expires = time.AfterFunc(60*time.Second, func() {
 		if n.takeOutgoing(token) != nil {
-			c.Close()
+			pc.c.Close()
 		}
 	})
 	n.mu.Lock()
@@ -282,15 +403,18 @@ func (n *Node) StreamFile(token string, r io.Reader, length int64) (string, erro
 		return "", errors.New("transfer expired — retrying")
 	}
 	o.expires.Stop()
-	defer o.conn.Close()
 	ev := Event{Time: time.Now(), Dir: "out", Friend: o.f.Name, Name: o.name, Size: o.size}
 	saved, err := n.stream(o, r, length)
 	if err == nil {
+		n.putConn(o.f.Key, o.pc)
 		ev.OK, ev.Name = true, saved
 		n.addEvent(ev)
-	} else if !retryable(err) {
-		ev.Error = err.Error()
-		n.addEvent(ev)
+	} else {
+		o.pc.c.Close()
+		if !retryable(err) {
+			ev.Error = err.Error()
+			n.addEvent(ev)
+		}
 	}
 	return saved, err
 }
@@ -301,27 +425,15 @@ func (n *Node) stream(o *outgoing, r io.Reader, length int64) (string, error) {
 	}
 	n.busy(1)
 	defer n.busy(-1)
-	bw := bufio.NewWriterSize(o.rw, chunkSize+64)
-	buf := make([]byte, chunkSize)
-	for sent := int64(0); sent < length; {
-		l := min(int64(chunkSize), length-sent)
-		if _, err := io.ReadFull(r, buf[:l]); err != nil {
-			return "", fmt.Errorf("reading file: %w", err)
+	if err := writeChunks(o.pc.bw, r, length); err != nil {
+		var re remoteError
+		if errors.As(err, &re) {
+			return "", err
 		}
-		sum := sha256.Sum256(buf[:l])
-		if _, err := bw.Write(buf[:l]); err != nil {
-			return "", fmt.Errorf("connection to %s lost: %w", o.f.Name, err)
-		}
-		if _, err := bw.Write(sum[:]); err != nil {
-			return "", fmt.Errorf("connection to %s lost: %w", o.f.Name, err)
-		}
-		sent += l
-	}
-	if err := bw.Flush(); err != nil {
 		return "", fmt.Errorf("connection to %s lost: %w", o.f.Name, err)
 	}
 	var rp reply
-	if err := readJSON(o.br, &rp); err != nil {
+	if err := readJSON(o.pc.br, &rp); err != nil {
 		return "", fmt.Errorf("no confirmation from %s: %w", o.f.Name, err)
 	}
 	if !rp.OK {
@@ -362,27 +474,36 @@ func (n *Node) SendText(key, text string) error {
 	if len(text) > maxText {
 		return remoteError{"message too long (max 256 KB)"}
 	}
-	c, err := n.dial(f, 10*time.Second)
-	if err != nil {
-		return err
+	for attempt := 0; ; attempt++ {
+		pc, err := n.getConn(f)
+		if err != nil {
+			return err
+		}
+		pc.bw.Write(mustJSON(header{Type: "text", Size: int64(len(text))}))
+		pc.bw.WriteString(text)
+		var rp reply
+		if err = pc.bw.Flush(); err == nil {
+			err = readJSON(pc.br, &rp)
+		}
+		if err != nil {
+			pc.c.Close()
+			if pc.fresh || attempt > 0 {
+				return err
+			}
+			continue
+		}
+		n.putConn(f.Key, pc)
+		if !rp.OK {
+			return remoteError{rp.Error}
+		}
+		n.addMessage(Message{Time: time.Now(), Dir: "out", Friend: f.Name, Key: f.Key, Text: text})
+		return nil
 	}
-	defer c.Close()
-	ic := idleConn{c}
-	if err := json.NewEncoder(ic).Encode(header{Type: "text", Size: int64(len(text))}); err != nil {
-		return err
-	}
-	if _, err := io.WriteString(ic, text); err != nil {
-		return err
-	}
-	var rp reply
-	if err := readJSON(bufio.NewReader(ic), &rp); err != nil {
-		return err
-	}
-	if !rp.OK {
-		return remoteError{rp.Error}
-	}
-	n.addMessage(Message{Time: time.Now(), Dir: "out", Friend: f.Name, Key: f.Key, Text: text})
-	return nil
+}
+
+func mustJSON(v any) []byte {
+	b, _ := json.Marshal(v)
+	return append(b, '\n')
 }
 
 // ───────────────────────────── helpers ─────────────────────────────

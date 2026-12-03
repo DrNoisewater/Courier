@@ -16,7 +16,7 @@ jobs:
         run: |
           mkdir dist
           V=${GITHUB_REF_NAME}
-          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.version=$V" -o dist/Courier-windows-x64.exe .
+          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=$V" -o dist/Courier-windows-x64.exe .
           GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags "-s -w -X main.version=$V" -o dist/Courier-mac-arm64 .
           GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.version=$V" -o dist/Courier-linux-x64 .
       - uses: softprops/action-gh-release@v2

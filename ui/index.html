@@ -5,10 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Courier</title>
 <link rel="stylesheet" href="/app.css">
+<link rel="icon" type="image/png" href="/favicon.png">
 </head>
 <body>
 <header>
-  <div class="brand"><span class="logo">⇄</span> Courier</div>
+  <div class="brand"><img src="/favicon.png" class="logo" alt=""> Courier</div>
   <div class="me">
     <span id="myName"></span>
     <code id="myFp" title="Your fingerprint — your friend should see the same code next to your name"></code>
@@ -93,7 +94,10 @@
           <span class="hint">Blank = auto (<code id="detected"></code>). Courier tries this first and falls back to the relay. Port <code id="port"></code>.</span>
         </label>
       </details>
-      <label>Save received files to<input id="setDir"></label>
+      <label>Save received files to
+        <div class="row"><input id="setDir"><button id="browseDir" class="ghost small hidden">Browse…</button></div>
+      </label>
+      <label class="check hidden" id="autostartRow"><input type="checkbox" id="autostart"> Start Courier with Windows (runs quietly in the tray)</label>
       <button id="saveSettings">Save settings</button>
       <p id="setMsg" class="hint"></p>
     </div>
@@ -118,6 +122,18 @@
       </div>
       <input type="file" multiple class="hidden fileInput">
       <input type="file" webkitdirectory class="hidden folderInput">
+    </div>
+    <div class="share">
+      <div class="share-head"><span class="share-title">📁 Shared folder</span><span class="share-state"></span></div>
+      <div class="share-path"></div>
+      <div class="share-msg"></div>
+      <div class="share-actions">
+        <button class="small shareChoose">Choose folder…</button>
+        <button class="ghost small shareOpen">Open</button>
+        <button class="ghost small shareNow">Sync now</button>
+        <button class="small warnbtn shareConfirm">Apply deletions</button>
+        <button class="ghost small danger shareStop">Stop syncing</button>
+      </div>
     </div>
     <div class="progress hidden">
       <div class="bar"><div class="fill"></div></div>

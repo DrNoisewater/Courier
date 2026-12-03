@@ -95,7 +95,7 @@ go test ./...
 GOOS=windows GOARCH=amd64 go build -ldflags "-H windowsgui" -o Courier.exe .
 ```
 
-Pushing a tag like `v0.4.0` builds Windows, macOS and Linux binaries and attaches them to a GitHub release. `Courier relay` runs the relay without Docker.
+Every merge to `main` builds Windows, macOS and Linux binaries and publishes a GitHub release. The version comes from `VERSION` (first time) and then bumps the patch number automatically; edit `VERSION` to jump to a new minor or major. Pushing a tag like `v1.0.0` also releases. Dependabot keeps GitHub Actions up to date and its minor/patch PRs merge themselves once checks pass. `Courier relay` runs the relay without Docker.
 
 ## Layout
 

@@ -1,24 +1,49 @@
+# Every merge to main publishes a release.
+# Version: VERSION file if that tag doesn't exist yet, otherwise the next patch
+# after the latest v* tag. Edit VERSION to bump minor/major.
 name: release
 on:
   push:
+    branches: [main]
     tags: ["v*"]
+  workflow_dispatch:
 permissions:
   contents: write
+concurrency: release
 jobs:
-  build:
+  release:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
       - uses: actions/setup-go@v5
-        with: { go-version: "1.24" }
+        with: { go-version-file: go.mod }
       - run: go test ./...
+      - name: Pick version
+        id: v
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          base="v$(tr -d ' \n' < VERSION)"
+          if ! git rev-parse -q --verify "refs/tags/$base" >/dev/null; then
+            tag=$base
+          else
+            last=$(git tag -l 'v*' --sort=-v:refname | head -1)
+            IFS=. read -r ma mi pa <<< "${last#v}"
+            tag="v$ma.$mi.$((pa+1))"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - name: Build
+        env: { V: "${{ steps.v.outputs.tag }}" }
         run: |
           mkdir dist
-          V=${GITHUB_REF_NAME}
           GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=$V" -o dist/Courier-windows-x64.exe .
           GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags "-s -w -X main.version=$V" -o dist/Courier-mac-arm64 .
           GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.version=$V" -o dist/Courier-linux-x64 .
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.v.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
           files: dist/*

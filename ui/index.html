@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Courier</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header>
+  <div class="brand"><span class="logo">⇄</span> Courier</div>
+  <div class="me">
+    <span id="myName"></span>
+    <code id="myFp" title="Your fingerprint — your friend should see the same code next to your name"></code>
+  </div>
+  <div class="hdr-actions">
+    <button id="openFolder" class="ghost">Open received folder</button>
+    <button id="quit" class="ghost danger">Quit</button>
+  </div>
+</header>
+
+<main>
+  <section class="col">
+    <div class="card" id="friendsCard">
+      <div class="card-head">
+        <h2>Friends</h2>
+        <button id="refresh" class="ghost small">Refresh status</button>
+      </div>
+      <div id="friends"></div>
+      <div id="noFriends" class="empty hidden">
+        No friends yet. Swap invite codes below — you both have to add each other.
+      </div>
+      <label class="check"><input type="checkbox" id="skipJunk" checked> When sending folders, skip <code>.git</code>, <code>node_modules</code>, <code>__pycache__</code>, <code>.venv</code>, <code>.vs</code></label>
+    </div>
+
+    <div class="card">
+      <h2>Activity</h2>
+      <ul id="events" class="events"></ul>
+      <div id="noEvents" class="empty">Nothing sent or received yet.</div>
+    </div>
+  </section>
+
+  <section class="col side">
+    <div class="card">
+      <h2>1 · Your invite code</h2>
+      <p class="hint">Send this to your friend (Discord, text, whatever). It only contains your public key and address — nothing secret.</p>
+      <textarea id="invite" readonly rows="4"></textarea>
+      <button id="copyInvite">Copy invite code</button>
+      <p class="hint">Address in code: <code id="myAddr"></code></p>
+    </div>
+
+    <div class="card">
+      <h2>2 · Add a friend</h2>
+      <textarea id="friendInvite" rows="4" placeholder="Paste your friend's invite code"></textarea>
+      <input id="friendName" placeholder="Nickname (optional)">
+      <button id="addFriend">Add friend</button>
+      <p id="addMsg" class="hint"></p>
+    </div>
+
+    <div class="card">
+      <h2>Settings</h2>
+      <label>Your name<input id="setName"></label>
+      <label>Address friends use to reach you
+        <input id="setAdvertise" placeholder="auto">
+        <span class="hint">Leave blank to auto-detect (<code id="detected"></code>). Use your Tailscale IP or MagicDNS name + <code>:<span id="port"></span></code>.</span>
+      </label>
+      <label>Save received files to<input id="setDir"></label>
+      <button id="saveSettings">Save settings</button>
+      <p id="setMsg" class="hint"></p>
+    </div>
+  </section>
+</main>
+
+<template id="friendTpl">
+  <div class="friend">
+    <div class="friend-top">
+      <span class="dot"></span>
+      <div class="who">
+        <div class="fname"></div>
+        <div class="fmeta"><code class="ffp"></code> · <span class="faddr"></span></div>
+      </div>
+      <button class="ghost small danger remove">Remove</button>
+    </div>
+    <div class="drop">
+      <div>Drop files or folders here to send</div>
+      <div class="drop-actions">
+        <button class="small pickFiles">Choose files</button>
+        <button class="small pickFolder">Choose folder</button>
+      </div>
+      <input type="file" multiple class="hidden fileInput">
+      <input type="file" webkitdirectory class="hidden folderInput">
+    </div>
+    <div class="progress hidden">
+      <div class="bar"><div class="fill"></div></div>
+      <div class="ptext"></div>
+    </div>
+  </div>
+</template>
+
+<script src="/app.js"></script>
+</body>
+</html>

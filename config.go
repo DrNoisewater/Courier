@@ -1,0 +1,103 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+)
+
+type Friend struct {
+	Name string `json:"name"`
+	Key  string `json:"key"`
+	Addr string `json:"addr"`
+}
+
+type Config struct {
+	Name       string   `json:"name"`
+	Port       int      `json:"port"`
+	Advertise  string   `json:"advertise,omitempty"` // address put in your invite; blank = auto-detect
+	ReceiveDir string   `json:"receiveDir"`
+	Friends    []Friend `json:"friends"`
+}
+
+// Store is the config file, safe for concurrent use.
+type Store struct {
+	mu   sync.RWMutex
+	path string
+	cfg  Config
+}
+
+func loadStore(dir string) (*Store, error) {
+	s := &Store{path: filepath.Join(dir, "config.json")}
+	data, err := os.ReadFile(s.path)
+	switch {
+	case err == nil:
+		if err := json.Unmarshal(data, &s.cfg); err != nil {
+			return nil, fmt.Errorf("reading %s: %w", s.path, err)
+		}
+	case errors.Is(err, os.ErrNotExist):
+	default:
+		return nil, err
+	}
+	if s.cfg.Name == "" {
+		s.cfg.Name, _ = os.Hostname()
+		if s.cfg.Name == "" {
+			s.cfg.Name = "Me"
+		}
+	}
+	if s.cfg.Port == 0 {
+		s.cfg.Port = 47700
+	}
+	if s.cfg.ReceiveDir == "" {
+		home, _ := os.UserHomeDir()
+		s.cfg.ReceiveDir = filepath.Join(home, "Courier Received")
+	}
+	return s, s.save()
+}
+
+func (s *Store) save() error {
+	data, _ := json.MarshalIndent(s.cfg, "", "  ")
+	tmp := s.path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.path)
+}
+
+func (s *Store) Get() Config {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	c := s.cfg
+	c.Friends = append([]Friend(nil), s.cfg.Friends...)
+	return c
+}
+
+func (s *Store) Update(fn func(*Config) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	backup := s.cfg
+	backup.Friends = append([]Friend(nil), s.cfg.Friends...)
+	if err := fn(&s.cfg); err != nil {
+		s.cfg = backup
+		return err
+	}
+	if err := s.save(); err != nil {
+		s.cfg = backup
+		return err
+	}
+	return nil
+}
+
+func (s *Store) FriendByKey(key string) (Friend, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, f := range s.cfg.Friends {
+		if f.Key == key {
+			return f, true
+		}
+	}
+	return Friend{}, false
+}

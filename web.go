@@ -1,0 +1,317 @@
+package main
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+)
+
+//go:embed ui
+var uiFiles embed.FS
+
+// UI is the local control panel, reachable only from this computer.
+// Protections: binds to 127.0.0.1, checks the Host header (blocks DNS
+// rebinding), requires a secret session cookie, and requires a custom
+// header on every change (blocks other websites from posting to it).
+type UI struct {
+	node  *Node
+	token string
+	port  int
+	quit  chan struct{}
+}
+
+func NewUI(node *Node, port int, dataDir string) (*UI, error) {
+	tok, err := loadOrCreateToken(filepath.Join(dataDir, "ui.token"))
+	if err != nil {
+		return nil, err
+	}
+	return &UI{node: node, token: tok, port: port, quit: make(chan struct{})}, nil
+}
+
+func loadOrCreateToken(path string) (string, error) {
+	if b, err := os.ReadFile(path); err == nil && len(strings.TrimSpace(string(b))) == 64 {
+		return strings.TrimSpace(string(b)), nil
+	}
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	tok := hex.EncodeToString(b)
+	return tok, os.WriteFile(path, []byte(tok), 0o600)
+}
+
+func (u *UI) URL() string { return fmt.Sprintf("http://127.0.0.1:%d/?t=%s", u.port, u.token) }
+
+func (u *UI) Handler() http.Handler {
+	static, _ := fs.Sub(uiFiles, "ui")
+	mux := http.NewServeMux()
+	mux.Handle("GET /", http.FileServerFS(static))
+	mux.HandleFunc("GET /api/state", u.state)
+	mux.HandleFunc("POST /api/settings", u.settings)
+	mux.HandleFunc("POST /api/friends", u.addFriend)
+	mux.HandleFunc("POST /api/friends/remove", u.removeFriend)
+	mux.HandleFunc("POST /api/ping", func(w http.ResponseWriter, r *http.Request) {
+		u.node.PingAll()
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST /api/send", u.send)
+	mux.HandleFunc("POST /api/open", u.openFolder)
+	mux.HandleFunc("POST /api/quit", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]bool{"ok": true})
+		select {
+		case <-u.quit:
+		default:
+			close(u.quit)
+		}
+	})
+	return u.guard(mux)
+}
+
+func (u *UI) guard(next http.Handler) http.Handler {
+	allowedHosts := map[string]bool{
+		fmt.Sprintf("127.0.0.1:%d", u.port): true,
+		fmt.Sprintf("localhost:%d", u.port): true,
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !allowedHosts[r.Host] {
+			http.Error(w, "forbidden host", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Cache-Control", "no-store")
+
+		if t := r.URL.Query().Get("t"); t != "" && r.URL.Path == "/" {
+			if subtle.ConstantTimeCompare([]byte(t), []byte(u.token)) == 1 {
+				http.SetCookie(w, &http.Cookie{Name: "courier", Value: u.token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
+				http.Redirect(w, r, "/", http.StatusSeeOther)
+				return
+			}
+		}
+		c, err := r.Cookie("courier")
+		if err != nil || subtle.ConstantTimeCompare([]byte(c.Value), []byte(u.token)) != 1 {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprintln(w, "Courier: open this page using the link shown in the Courier window.")
+			return
+		}
+		if r.Method != http.MethodGet && r.Header.Get("X-Courier") != "1" {
+			http.Error(w, "missing X-Courier header", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, code int, err error) {
+	writeJSON(w, code, map[string]string{"error": err.Error()})
+}
+
+func (u *UI) myAddr(cfg Config) string {
+	if cfg.Advertise != "" {
+		return cfg.Advertise
+	}
+	return detectAddress(cfg.Port)
+}
+
+func (u *UI) state(w http.ResponseWriter, r *http.Request) {
+	cfg := u.node.store.Get()
+	addr := u.myAddr(cfg)
+	type friendOut struct {
+		Friend
+		Fingerprint string `json:"fingerprint"`
+		Status
+	}
+	friends := []friendOut{}
+	for _, f := range cfg.Friends {
+		friends = append(friends, friendOut{f, fingerprint(f.Key), u.node.Status(f.Key)})
+	}
+	writeJSON(w, 200, map[string]any{
+		"me": map[string]any{
+			"name":        cfg.Name,
+			"key":         u.node.id.Key,
+			"fingerprint": fingerprint(u.node.id.Key),
+			"invite":      encodeInvite(Invite{Name: cfg.Name, Key: u.node.id.Key, Addr: addr}),
+			"addr":        addr,
+			"advertise":   cfg.Advertise,
+			"detected":    detectAddress(cfg.Port),
+			"port":        cfg.Port,
+			"receiveDir":  cfg.ReceiveDir,
+		},
+		"friends": friends,
+		"events":  u.node.Events(),
+	})
+}
+
+func (u *UI) settings(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Name       string `json:"name"`
+		Advertise  string `json:"advertise"`
+		ReceiveDir string `json:"receiveDir"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	in.Name, in.Advertise, in.ReceiveDir = strings.TrimSpace(in.Name), strings.TrimSpace(in.Advertise), strings.TrimSpace(in.ReceiveDir)
+	err := u.node.store.Update(func(c *Config) error {
+		if in.Name == "" || len(in.Name) > 60 {
+			return errors.New("name must be 1–60 characters")
+		}
+		if in.Advertise != "" {
+			if err := validAddr(in.Advertise); err != nil {
+				return err
+			}
+		}
+		if !filepath.IsAbs(in.ReceiveDir) {
+			return errors.New("receive folder must be a full path")
+		}
+		if err := os.MkdirAll(in.ReceiveDir, 0o755); err != nil {
+			return fmt.Errorf("can't use that folder: %w", err)
+		}
+		c.Name, c.Advertise, c.ReceiveDir = in.Name, in.Advertise, in.ReceiveDir
+		return nil
+	})
+	if err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (u *UI) addFriend(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Invite string `json:"invite"`
+		Name   string `json:"name"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	inv, err := decodeInvite(in.Invite)
+	if err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	if inv.Key == u.node.id.Key {
+		writeErr(w, 400, errors.New("that's your own invite code — paste your friend's"))
+		return
+	}
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		name = strings.TrimSpace(inv.Name)
+	}
+	if name == "" {
+		name = "Friend"
+	}
+	if len(name) > 60 {
+		name = name[:60]
+	}
+	f := Friend{Name: name, Key: inv.Key, Addr: inv.Addr}
+	err = u.node.store.Update(func(c *Config) error {
+		for i := range c.Friends {
+			if c.Friends[i].Key == f.Key { // re-adding updates address/name
+				c.Friends[i] = f
+				return nil
+			}
+		}
+		c.Friends = append(c.Friends, f)
+		return nil
+	})
+	if err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+	go u.node.Ping(f)
+	writeJSON(w, 200, map[string]any{"ok": true, "fingerprint": fingerprint(f.Key)})
+}
+
+func (u *UI) removeFriend(w http.ResponseWriter, r *http.Request) {
+	key := r.URL.Query().Get("key")
+	err := u.node.store.Update(func(c *Config) error {
+		out := c.Friends[:0]
+		for _, f := range c.Friends {
+			if f.Key != key {
+				out = append(out, f)
+			}
+		}
+		c.Friends = out
+		return nil
+	})
+	if err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (u *UI) send(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	if r.ContentLength < 0 {
+		writeErr(w, http.StatusLengthRequired, errors.New("file size unknown"))
+		return
+	}
+	saved, err := u.node.SendFile(q.Get("key"), q.Get("path"), r.ContentLength, r.Body)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "saved": saved})
+}
+
+func (u *UI) openFolder(w http.ResponseWriter, r *http.Request) {
+	dir := u.node.store.Get().ReceiveDir
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+	if err := openPath(dir); err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func openPath(p string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("explorer", p)
+	case "darwin":
+		cmd = exec.Command("open", p)
+	default:
+		cmd = exec.Command("xdg-open", p)
+	}
+	return cmd.Start()
+}
+
+func openBrowser(url string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+	case "darwin":
+		cmd = exec.Command("open", url)
+	default:
+		cmd = exec.Command("xdg-open", url)
+	}
+	return cmd.Start()
+}

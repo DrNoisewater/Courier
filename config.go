@@ -10,17 +10,20 @@ import (
 )
 
 type Friend struct {
-	Name string `json:"name"`
-	Key  string `json:"key"`
-	Addr string `json:"addr"`
+	Name       string `json:"name"`
+	Key        string `json:"key"`
+	Addr       string `json:"addr,omitempty"`
+	PairSecret string `json:"pairSecret,omitempty"` // set until they've added us back
 }
 
 type Config struct {
-	Name       string   `json:"name"`
-	Port       int      `json:"port"`
-	Advertise  string   `json:"advertise,omitempty"` // address put in your invite; blank = auto-detect
-	ReceiveDir string   `json:"receiveDir"`
-	Friends    []Friend `json:"friends"`
+	Name       string     `json:"name"`
+	Port       int        `json:"port"`
+	Advertise  string     `json:"advertise,omitempty"` // address put in your invite; blank = auto-detect
+	ReceiveDir string     `json:"receiveDir"`
+	Relay      *RelayInfo `json:"relay,omitempty"`
+	PairSecret string     `json:"pairSecret"` // one-time secret inside your invite code
+	Friends    []Friend   `json:"friends"`
 }
 
 // Store is the config file, safe for concurrent use.
@@ -55,6 +58,9 @@ func loadStore(dir string) (*Store, error) {
 		home, _ := os.UserHomeDir()
 		s.cfg.ReceiveDir = filepath.Join(home, "Courier Received")
 	}
+	if s.cfg.PairSecret == "" {
+		s.cfg.PairSecret = randomHex(16)
+	}
 	return s, s.save()
 }
 
@@ -72,6 +78,10 @@ func (s *Store) Get() Config {
 	defer s.mu.RUnlock()
 	c := s.cfg
 	c.Friends = append([]Friend(nil), s.cfg.Friends...)
+	if s.cfg.Relay != nil {
+		r := *s.cfg.Relay
+		c.Relay = &r
+	}
 	return c
 }
 

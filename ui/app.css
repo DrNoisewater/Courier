@@ -48,3 +48,8 @@ button.danger { color: var(--bad); }
 .events .err { color: var(--bad); font-size: 12px; grid-column: 3 / 5; }
 .in { color: var(--ok); } .out { color: var(--accent); }
 .events .s { color: var(--muted); font-size: 12px; }
+.row { display: flex; gap: 8px; align-items: center; }
+.warn { color: #f5b14c; }
+.ok-text { color: var(--ok); } .bad-text { color: var(--bad); }
+details summary { cursor: pointer; color: var(--muted); font-size: 12px; margin: 6px 0; }
+.pending { color: #f5b14c; font-size: 12px; margin-top: 6px; }

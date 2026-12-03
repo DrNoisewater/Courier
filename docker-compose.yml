@@ -1,0 +1,21 @@
+# Portainer: Stacks → Add stack → Repository (point at this repo), or
+# `docker compose up -d --build` from this folder.
+services:
+  courier-relay:
+    build: .
+    image: courier-relay:latest
+    container_name: courier-relay
+    restart: unless-stopped
+    ports:
+      - "47800:47800"
+    environment:
+      # Address friends use to reach the relay from the internet.
+      # Your public IP, or better a DDNS name (Netgear routers: yourname.mynetgear.com)
+      COURIER_RELAY_PUBLIC: "CHANGE-ME.mynetgear.com:47800"
+      # Optional: the server's LAN address, used when you're at home.
+      COURIER_RELAY_LAN: "192.168.1.CHANGE-ME:47800"
+    volumes:
+      - relay-data:/data   # relay key + token; keep it so codes stay valid
+
+volumes:
+  relay-data:

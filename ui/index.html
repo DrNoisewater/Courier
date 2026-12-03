@@ -42,28 +42,50 @@
 
   <section class="col side">
     <div class="card">
-      <h2>1 · Your invite code</h2>
-      <p class="hint">Send this to your friend (Discord, text, whatever). It only contains your public key and address — nothing secret.</p>
+      <h2>Invite someone</h2>
+      <p class="hint">Send this code to the person you want to share with. They paste it into their Courier and you're both connected — nothing to do on your side.</p>
       <textarea id="invite" readonly rows="4"></textarea>
-      <button id="copyInvite">Copy invite code</button>
-      <p class="hint">Address in code: <code id="myAddr"></code></p>
+      <div class="row">
+        <button id="copyInvite">Copy invite code</button>
+        <button id="newInvite" class="ghost small">New code</button>
+      </div>
+      <p class="hint">Each code works <b>once</b>, for one person. A new one appears after it's used.</p>
+      <p id="noRelayWarn" class="hint warn hidden">⚠ No relay set up — this code only works on your home network or over Tailscale.</p>
     </div>
 
     <div class="card">
-      <h2>2 · Add a friend</h2>
-      <textarea id="friendInvite" rows="4" placeholder="Paste your friend's invite code"></textarea>
+      <h2>Got an invite code?</h2>
+      <textarea id="friendInvite" rows="4" placeholder="Paste the invite code you were sent"></textarea>
       <input id="friendName" placeholder="Nickname (optional)">
-      <button id="addFriend">Add friend</button>
+      <button id="addFriend">Connect</button>
       <p id="addMsg" class="hint"></p>
+    </div>
+
+    <div class="card">
+      <h2>Relay</h2>
+      <p id="relayStatus" class="hint"></p>
+      <details id="relayDetails">
+        <summary>Change relay</summary>
+        <p class="hint">Paste the relay code from your homelab relay's log. People who use your invite code get this relay automatically.</p>
+        <textarea id="relayCode" rows="3" placeholder="courier-relay1-…"></textarea>
+        <div class="row">
+          <button id="saveRelay" class="small">Use this relay</button>
+          <button id="clearRelay" class="ghost small danger">Remove relay</button>
+        </div>
+        <p id="relayMsg" class="hint"></p>
+      </details>
     </div>
 
     <div class="card">
       <h2>Settings</h2>
       <label>Your name<input id="setName"></label>
-      <label>Address friends use to reach you
-        <input id="setAdvertise" placeholder="auto">
-        <span class="hint">Leave blank to auto-detect (<code id="detected"></code>). Use your Tailscale IP or MagicDNS name + <code>:<span id="port"></span></code>.</span>
-      </label>
+      <details>
+        <summary>Direct address (advanced)</summary>
+        <label>Address for direct connections
+          <input id="setAdvertise" placeholder="auto">
+          <span class="hint">Blank = auto (<code id="detected"></code>). Courier tries this first and falls back to the relay. Port <code id="port"></code>.</span>
+        </label>
+      </details>
       <label>Save received files to<input id="setDir"></label>
       <button id="saveSettings">Save settings</button>
       <p id="setMsg" class="hint"></p>
@@ -77,7 +99,7 @@
       <span class="dot"></span>
       <div class="who">
         <div class="fname"></div>
-        <div class="fmeta"><code class="ffp"></code> · <span class="faddr"></span></div>
+        <div class="fmeta"><code class="ffp"></code> · <span class="fvia"></span></div>
       </div>
       <button class="ghost small danger remove">Remove</button>
     </div>

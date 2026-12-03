@@ -17,6 +17,10 @@ import (
 var version = "dev"
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "relay" {
+		runRelay(os.Args[2:])
+		return
+	}
 	dataDir := flag.String("data", "", "folder for keys and settings (default: your config folder/Courier)")
 	uiPort := flag.Int("ui-port", 47701, "port for the local control panel")
 	noBrowser := flag.Bool("no-browser", false, "don't open the control panel automatically")
@@ -50,6 +54,7 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go node.pingLoop(ctx)
+	go node.relayLoop(ctx.Done())
 
 	ui, err := NewUI(node, *uiPort, *dataDir)
 	if err != nil {

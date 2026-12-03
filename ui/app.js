@@ -33,7 +33,8 @@ async function refresh() {
   $("myName").textContent = s.me.name;
   $("myFp").textContent = s.me.fingerprint;
   if ($("invite").value !== s.me.invite) $("invite").value = s.me.invite;
-  $("myAddr").textContent = s.me.addr;
+  $("noRelayWarn").classList.toggle("hidden", !!s.me.relay);
+  renderRelay(s.me.relay);
   $("detected").textContent = s.me.detected;
   $("port").textContent = s.me.port;
   if (!settingsLoaded) {
@@ -46,8 +47,23 @@ async function refresh() {
   renderEvents(s.events);
 }
 
+function renderRelay(r) {
+  const st = $("relayStatus");
+  if (!r) {
+    st.textContent = "Not set up. Paste a relay code below, or connect using an invite from someone who has one.";
+    st.className = "hint";
+    $("relayDetails").open = true;
+  } else if (r.connected) {
+    st.textContent = "✓ Connected to relay (" + r.addrs[0] + "). Friends can reach you from anywhere.";
+    st.className = "hint ok-text";
+  } else {
+    st.textContent = "⚠ Can't reach relay " + r.addrs[0] + (r.error ? " — " + r.error : "") + ". Retrying…";
+    st.className = "hint bad-text";
+  }
+}
+
 function renderFriends(friends) {
-  const sig = JSON.stringify(friends.map((f) => [f.key, f.name, f.addr]));
+  const sig = JSON.stringify(friends.map((f) => [f.key, f.name, f.addr, f.pending]));
   if (sig !== friendSig) {
     friendSig = sig;
     const box = $("friends");
@@ -64,7 +80,8 @@ function renderFriends(friends) {
   for (const f of friends) {
     const card = cards.get(f.key);
     const dot = card.querySelector(".dot");
-    dot.classList.toggle("on", f.online);
+    dot.classList.toggle("on", f.online && !f.pending);
+    card.querySelector(".fvia").textContent = f.pending ? "connecting…" : f.online ? (f.via === "relay" ? "online via relay" : "online · direct") : "offline";
     dot.title = f.online ? "Online" : "Offline — Courier isn't running on their side, or the address is wrong";
   }
 }
@@ -73,7 +90,10 @@ function buildFriend(f) {
   const card = $("friendTpl").content.firstElementChild.cloneNode(true);
   card.querySelector(".fname").textContent = f.name;
   card.querySelector(".ffp").textContent = f.fingerprint;
-  card.querySelector(".faddr").textContent = f.addr;
+  if (f.pending) {
+    const p = el("div", "pending", `Waiting for ${f.name} to open Courier to finish connecting…`);
+    card.querySelector(".friend-top").after(p);
+  }
   card.querySelector(".remove").onclick = async () => {
     if (!confirm(`Remove ${f.name}? They won't be able to send you files anymore.`)) return;
     await api("POST", "/api/friends/remove?key=" + encodeURIComponent(f.key));
@@ -201,9 +221,9 @@ function renderEvents(events) {
     const li = el("li");
     li.append(
       el("span", "t", new Date(e.time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })),
-      el("span", e.dir, e.dir === "in" ? "↓" : "↑"),
-      el("span", "n", `${e.dir === "in" ? "from" : "to"} ${e.friend}: ${e.name}`),
-      el("span", "s", e.ok ? fmtSize(e.size) : "failed"),
+      el("span", e.dir === "pair" ? "in" : e.dir, e.dir === "in" ? "↓" : e.dir === "out" ? "↑" : "★"),
+      el("span", "n", e.dir === "pair" ? `${e.friend} connected with you` : `${e.dir === "in" ? "from" : "to"} ${e.friend}: ${e.name}`),
+      el("span", "s", e.dir === "pair" ? "" : e.ok ? fmtSize(e.size) : "failed"),
     );
     li.querySelector(".n").title = e.name;
     if (!e.ok && e.error) li.append(el("span", "err", e.error));
@@ -223,7 +243,7 @@ $("addFriend").onclick = async () => {
   const msg = $("addMsg");
   try {
     const r = await api("POST", "/api/friends", { invite: $("friendInvite").value, name: $("friendName").value });
-    msg.textContent = `Added. Their fingerprint is ${r.fingerprint} — confirm it matches what they see at the top of their Courier.`;
+    msg.textContent = `Connecting… Optional safety check: their code is ${r.fingerprint} — it should match the code at the top of their Courier.`;
     $("friendInvite").value = ""; $("friendName").value = "";
     refresh();
   } catch (e) { msg.textContent = "⚠ " + e.message; }
@@ -237,6 +257,18 @@ $("saveSettings").onclick = async () => {
   } catch (e) { $("setMsg").textContent = "⚠ " + e.message; }
 };
 
+$("newInvite").onclick = async () => {
+  if (!confirm("Make a new invite code? The current one will stop working.")) return;
+  await api("POST", "/api/invite/new"); refresh();
+};
+$("saveRelay").onclick = async () => {
+  try { await api("POST", "/api/relay", { code: $("relayCode").value }); $("relayMsg").textContent = "Saved. Connecting…"; $("relayCode").value = ""; refresh(); }
+  catch (e) { $("relayMsg").textContent = "⚠ " + e.message; }
+};
+$("clearRelay").onclick = async () => {
+  if (!confirm("Remove the relay? Friends outside your network won't be able to reach you.")) return;
+  await api("POST", "/api/relay", { code: "" }); refresh();
+};
 $("refresh").onclick = async () => { await api("POST", "/api/ping"); refresh(); };
 $("openFolder").onclick = () => api("POST", "/api/open").catch((e) => alert(e.message));
 $("quit").onclick = async () => {

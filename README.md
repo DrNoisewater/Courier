@@ -1,70 +1,85 @@
 # Courier
 
-Private, encrypted file sharing between friends. You both run Courier, add each other once, and drag files or whole project folders onto each other's name. There's no cloud, no account, and no server in the middle.
+Private, encrypted file sharing between friends. There's no cloud and no account. Files travel from one PC to the other, through a small relay you run on your own server.
 
-## Quick start (Windows)
+**For the person you're sending to:** they open `Courier.exe`, paste the invite code you sent them, and you're connected. They don't install anything else, change router settings, or create an account.
 
-1. **Both of you install [Tailscale](https://tailscale.com)**, and then do one of these:
-   - Your friend joins your tailnet, **or**
-   - You use *Share node* in the Tailscale admin panel to share your PC with your friend, and they share theirs with you.
+## One-time setup (only you, the host)
 
-   Tailscale lets your two PCs reach each other without opening router ports.
-2. Run `Courier.exe`. A console window and a browser tab open. If Windows Firewall asks, click **Allow** (Private networks is enough).
-3. In **Settings**, set your name. The address should be your Tailscale IP, for example `100.x.y.z:47700`, which Courier usually finds on its own.
-4. Copy **your invite code** and send it to your friend. Paste **their** code into **Add a friend**. You both have to add each other.
-5. **Check fingerprints.** The code next to your friend's name should match the code at the top of *their* Courier window. Check them over a call or text. This confirms nobody swapped an invite code.
-6. Drag files or folders onto your friend's card. They show up in `Courier Received\<your name>\` on their side.
+### 1. Start the relay on your homelab
 
-Keep the Courier window open while you share files. If you close the browser tab, you can reopen it with the link printed in the console window.
+Deploy `docker-compose.yml` as a Portainer stack, or run `docker compose up -d --build`. First, edit the two addresses in it:
+
+- `COURIER_RELAY_PUBLIC`: the address the internet uses to reach your home. Use a DDNS name if you can (Netgear: *Advanced → Advanced Setup → Dynamic DNS* gives you `yourname.mynetgear.com`), because home IPs change.
+- `COURIER_RELAY_LAN`: your server's LAN IP, used while you're at home.
+
+### 2. Forward one port on your router
+
+TCP **47800** → your server's LAN IP. This is the only port you open. The relay rejects anything that doesn't have your relay token.
+
+### 3. Give your own Courier the relay code
+
+Open the container's logs. They show a line starting with `courier-relay1-…`. In Courier, go to **Relay → Change relay**, paste it, and click **Use this relay**. You should see "✓ Connected to relay".
+
+## Every time you add someone
+
+1. Send them `Courier.exe`, and copy your **invite code** to them (Discord, text, anything).
+2. They open Courier, paste the code under **Got an invite code?**, and click **Connect**.
+3. You both appear on each other's lists. Drag files or folders onto their name to send.
+
+Each invite code works **once**. After it's used, a fresh code appears for the next person.
+
+Received files go to `Courier Received\<friend's name>\`. Both of you need Courier open to transfer.
 
 ## How it's secured
 
 | What | How |
 |---|---|
-| Identity | Each install creates an Ed25519 keypair (`%AppData%\Courier\identity.key`). Your public key is your identity. |
-| Encryption | Every transfer runs over **TLS 1.3**, which uses forward-secret key exchange and AES-GCM or ChaCha20. |
-| Authentication | **Both** sides prove they hold their private key, and each side checks the other's key against the one pinned from the invite code. No certificate authorities are involved. |
-| Strangers | Connections from keys that aren't in your friends list are dropped during the TLS handshake, before any data is read. |
-| Impostors | If someone else answers at your friend's address, the key won't match and Courier refuses to send. |
-| Integrity | Each file is checked with SHA-256 end to end. A corrupted file is thrown away. |
-| Your disk | Incoming files can only land inside `Courier Received\<friend>\`. `..`, absolute paths and drive letters are rejected. Existing files are never overwritten; the new one is saved as `name (1).ext`. Nothing is ever opened or run automatically. |
-| Control panel | Listens only on `127.0.0.1` and needs a secret session cookie. It also checks the Host header and requires a custom header on every change, so websites can't control it. |
+| Identity | Each install creates an Ed25519 keypair (`%AppData%\Courier\identity.key`). That key is your identity. |
+| End-to-end encryption | Friend-to-friend sessions use **TLS 1.3 with both keys pinned**. Through the relay, that session runs *inside* the relay connection, so the relay only passes along encrypted bytes. It can't read or change files, even though you own it. |
+| Pairing | The invite code holds your public key and a **single-use secret**. Your app adds whoever presents that secret, once, and then replaces it. Treat a code you haven't used yet like a password. |
+| Strangers | A device that isn't on your friends list can only attempt pairing. Any file request from it is refused before anything touches your disk. |
+| Impostors | If anything answers in your friend's place, its key won't match and Courier refuses to send. The relay's key is pinned too. |
+| Relay abuse | The relay needs a secret token, which is included in your invite codes. Without it, the relay drops the connection. |
+| Integrity | Every file is checked with SHA-256 end to end. Corrupted files are thrown away. |
+| Your disk | Incoming files can only land in `Courier Received\<friend>\`. Existing files are never overwritten, and nothing is opened or run automatically. |
+| Control panel | Listens on `127.0.0.1` only and needs a secret cookie. Host-header and custom-header checks stop websites from controlling it. |
 
-Losing `identity.key` means you have to swap invite codes again. Don't share that file with anyone.
+**Optional check:** the code next to a friend's name should match the code at the top of their Courier window.
 
-## Without Tailscale
+## Speed
 
-Courier works on any network where one PC can reach the other's port 47700/TCP, for example on the same LAN, or with a router port-forward to `47700` and your public IP in **Settings → Address**. Tailscale is still the easier and safer option.
+Courier tries a **direct** connection first (same Wi-Fi or Tailscale) and falls back to the relay. Through the relay, speed is limited by your home **upload** speed, because data goes in and out of your connection. A 20 GB file takes about 30 minutes at 100 Mbps upload and about 2 hours at 20 Mbps.
 
 ## Building
 
-Requires Go 1.24 or newer. It has no third-party dependencies.
+Requires Go 1.24 or newer. There are no third-party dependencies.
 
 ```sh
 go test ./...
 GOOS=windows GOARCH=amd64 go build -o Courier.exe .
 ```
 
-Push a tag like `v0.1.0` and the GitHub Action builds Windows, macOS and Linux binaries and attaches them to a release.
-
-Flags: `-data <dir>` (where keys and settings are stored), `-ui-port 47701`, `-no-browser`.
+Pushing a tag like `v0.2.0` builds Windows, macOS and Linux binaries and attaches them to a GitHub release. `Courier relay` runs the relay without Docker.
 
 ## Layout
 
 ```
-main.go       startup and console banner
-identity.go   keys, certificates, invite codes, fingerprints
-node.go       peer-to-peer protocol (listen, send, receive, ping)
+main.go       startup
+identity.go   keys, certificates, invite codes
+node.go       friend-to-friend protocol: pairing, send, receive, routing
+relay.go      relay server and client
 paths.go      safe file name handling
 config.go     settings file
-web.go        local control panel API and its protections
-ui/           control panel (HTML/CSS/JS, embedded into the exe)
+web.go        local control panel API
+ui/           control panel (embedded in the exe)
+Dockerfile, docker-compose.yml   relay for your homelab
 ```
 
 ## Ideas for next versions
 
-- System tray icon instead of a console window
-- "Ask before accepting" mode
-- Shared folder sync, so a folder stays mirrored on both PCs
-- Resume interrupted large transfers
-- Send text snippets and links as well as files
+- Resume interrupted transfers, which matters for very large files
+- Tray icon instead of a console window
+- Keep the PC awake during transfers
+- Free-space check before accepting a file
+- Shared folder sync

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -32,9 +34,11 @@ const (
 )
 
 type header struct {
-	Type string `json:"type"`
-	Name string `json:"name,omitempty"`
-	Size int64  `json:"size,omitempty"`
+	Type   string `json:"type"`
+	Name   string `json:"name,omitempty"`
+	Size   int64  `json:"size,omitempty"`
+	Secret string `json:"secret,omitempty"` // pair only
+	Addr   string `json:"addr,omitempty"`   // pair only
 }
 
 type reply struct {
@@ -48,11 +52,12 @@ type Status struct {
 	Online     bool      `json:"online"`
 	LastSeen   time.Time `json:"lastSeen"`
 	RemoteName string    `json:"remoteName,omitempty"`
+	Via        string    `json:"via,omitempty"` // "direct" or "relay"
 }
 
 type Event struct {
 	Time   time.Time `json:"time"`
-	Dir    string    `json:"dir"` // "in" or "out"
+	Dir    string    `json:"dir"` // "in", "out" or "pair"
 	Friend string    `json:"friend"`
 	Name   string    `json:"name"`
 	Size   int64     `json:"size"`
@@ -64,30 +69,45 @@ type Node struct {
 	id    *Identity
 	store *Store
 
-	mu     sync.Mutex
-	status map[string]Status
-	events []Event
-	ln     net.Listener
+	mu       sync.Mutex
+	status   map[string]Status
+	route    map[string]string // last route that worked per friend
+	events   []Event
+	ln       net.Listener
+	relayOK  bool
+	relayErr string
+
+	relayKick chan struct{}
 }
 
 func NewNode(id *Identity, store *Store) *Node {
-	return &Node{id: id, store: store, status: map[string]Status{}}
+	return &Node{id: id, store: store, status: map[string]Status{}, route: map[string]string{}, relayKick: make(chan struct{}, 1)}
+}
+
+// MyAddr is the direct address advertised in invite codes.
+func (n *Node) MyAddr() string {
+	cfg := n.store.Get()
+	if cfg.Advertise != "" {
+		return cfg.Advertise
+	}
+	return detectAddress(cfg.Port)
+}
+
+func (n *Node) Invite() string {
+	cfg := n.store.Get()
+	return encodeInvite(Invite{Name: cfg.Name, Key: n.id.Key, Addr: n.MyAddr(), Relay: cfg.Relay, Secret: cfg.PairSecret})
 }
 
 func (n *Node) serverTLS() *tls.Config {
 	return &tls.Config{
 		MinVersion:   tls.VersionTLS13,
 		Certificates: []tls.Certificate{n.id.Cert},
-		ClientAuth:   tls.RequireAnyClientCert,
+		// Every device must prove it owns its key. Non-friends may only
+		// send a "pair" request carrying your current invite secret.
+		ClientAuth: tls.RequireAnyClientCert,
 		VerifyPeerCertificate: func(raw [][]byte, _ [][]*x509.Certificate) error {
-			key, err := peerKey(raw)
-			if err != nil {
-				return err
-			}
-			if _, ok := n.store.FriendByKey(key); !ok {
-				return errors.New("unknown device (not in friends list)")
-			}
-			return nil
+			_, err := peerKey(raw)
+			return err
 		},
 	}
 }
@@ -170,19 +190,23 @@ func (n *Node) handle(c *tls.Conn) {
 		return
 	}
 	key, _ := peerKey([][]byte{c.ConnectionState().PeerCertificates[0].Raw})
-	friend, ok := n.store.FriendByKey(key)
-	if !ok {
-		return
-	}
-	n.setStatus(key, true, "")
-
 	ic := idleConn{c}
-	br := bufio.NewReaderSize(ic, maxHeader)
+	br := bufio.NewReaderSize(ic, 4096)
 	enc := json.NewEncoder(ic)
 	var h header
 	if err := readJSON(br, &h); err != nil {
 		return
 	}
+	if h.Type == "pair" {
+		n.acceptPair(enc, key, h)
+		return
+	}
+	friend, ok := n.store.FriendByKey(key)
+	if !ok {
+		log.Printf("refused %q request from unknown device %s", h.Type, fingerprint(key))
+		return
+	}
+	n.setStatus(key, true, "")
 	switch h.Type {
 	case "hello":
 		enc.Encode(reply{OK: true, Name: n.store.Get().Name})
@@ -270,14 +294,129 @@ func (n *Node) receiveFile(br *bufio.Reader, enc *json.Encoder, friend Friend, h
 	log.Printf("received %s from %s (%d bytes)", final, friend.Name, h.Size)
 }
 
+// dial reaches a friend directly if possible (same network / Tailscale /
+// port-forward), otherwise through the relay. Either way the session is
+// end-to-end TLS pinned to the friend's key.
 func (n *Node) dial(f Friend, timeout time.Duration) (*tls.Conn, error) {
-	d := &net.Dialer{Timeout: timeout}
-	c, err := tls.DialWithDialer(d, "tcp", f.Addr, n.clientTLS(f.Key))
-	if err != nil {
-		n.setStatus(f.Key, false, "")
-		return nil, fmt.Errorf("can't reach %s at %s: %w", f.Name, f.Addr, err)
+	relay := n.store.Get().Relay
+	type route struct {
+		name string
+		try  func() (*tls.Conn, error)
 	}
-	return c, nil
+	var routes []route
+	if f.Addr != "" {
+		t := timeout
+		if relay != nil && t > 2*time.Second {
+			t = 2 * time.Second
+		}
+		routes = append(routes, route{"direct", func() (*tls.Conn, error) {
+			d := &net.Dialer{Timeout: t}
+			c, err := tls.DialWithDialer(d, "tcp", f.Addr, n.clientTLS(f.Key))
+			if err != nil {
+				return nil, fmt.Errorf("can't reach %s at %s: %w", f.Name, f.Addr, err)
+			}
+			return c, nil
+		}})
+	}
+	if relay != nil {
+		r := *relay
+		routes = append(routes, route{"relay", func() (*tls.Conn, error) { return n.dialRelay(f, r, timeout) }})
+	}
+	n.mu.Lock()
+	last := n.route[f.Key]
+	n.mu.Unlock()
+	if len(routes) == 2 && routes[1].name == last {
+		routes[0], routes[1] = routes[1], routes[0]
+	}
+	var lastErr error = fmt.Errorf("no way to reach %s (no address and no relay set up)", f.Name)
+	for _, rt := range routes {
+		c, err := rt.try()
+		if err == nil {
+			n.mu.Lock()
+			n.route[f.Key] = rt.name
+			s := n.status[f.Key]
+			s.Via = rt.name
+			n.status[f.Key] = s
+			n.mu.Unlock()
+			return c, nil
+		}
+		if rt.name == "relay" || lastErr == nil || len(routes) == 1 {
+			lastErr = err
+		}
+	}
+	n.setStatus(f.Key, false, "")
+	return nil, lastErr
+}
+
+// Pair sends our identity to a friend whose invite we pasted, so they add
+// us automatically. Proven by the one-time secret from their invite.
+func (n *Node) Pair(f Friend) error {
+	if f.PairSecret == "" {
+		return nil
+	}
+	c, err := n.dial(f, 10*time.Second)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	ic := idleConn{c}
+	cfg := n.store.Get()
+	if err := json.NewEncoder(ic).Encode(header{Type: "pair", Secret: f.PairSecret, Name: cfg.Name, Addr: n.MyAddr()}); err != nil {
+		return err
+	}
+	var rp reply
+	if err := readJSON(bufio.NewReader(ic), &rp); err != nil {
+		return err
+	}
+	if !rp.OK {
+		return fmt.Errorf("%s didn't accept: %s", f.Name, rp.Error)
+	}
+	n.store.Update(func(c *Config) error {
+		for i := range c.Friends {
+			if c.Friends[i].Key == f.Key {
+				c.Friends[i].PairSecret = ""
+			}
+		}
+		return nil
+	})
+	n.setStatus(f.Key, true, rp.Name)
+	log.Printf("paired with %s", f.Name)
+	return nil
+}
+
+func (n *Node) acceptPair(enc *json.Encoder, key string, h header) {
+	if _, ok := n.store.FriendByKey(key); ok {
+		enc.Encode(reply{OK: true, Name: n.store.Get().Name}) // already friends
+		return
+	}
+	name := strings.TrimSpace(h.Name)
+	if name == "" {
+		name = "Friend"
+	}
+	if r := []rune(name); len(r) > 60 {
+		name = string(r[:60])
+	}
+	addr := h.Addr
+	if validAddr(addr) != nil {
+		addr = ""
+	}
+	err := n.store.Update(func(c *Config) error {
+		if c.PairSecret == "" || subtle.ConstantTimeCompare([]byte(h.Secret), []byte(c.PairSecret)) != 1 {
+			return errors.New("invite code already used or replaced — ask for a new one")
+		}
+		c.Friends = append(c.Friends, Friend{Name: name, Key: key, Addr: addr})
+		c.PairSecret = randomHex(16) // invite codes work once
+		return nil
+	})
+	if err != nil {
+		enc.Encode(reply{Error: err.Error()})
+		log.Printf("refused pairing from %s: %v", fingerprint(key), err)
+		return
+	}
+	n.setStatus(key, true, name)
+	n.addEvent(Event{Time: time.Now(), Dir: "pair", Friend: name, Name: "added you as a friend", OK: true})
+	log.Printf("%s (%s) added you as a friend", name, fingerprint(key))
+	enc.Encode(reply{OK: true, Name: n.store.Get().Name})
 }
 
 // SendFile streams size bytes from r to the friend with the given key.
@@ -359,7 +498,14 @@ func (n *Node) PingAll() {
 	var wg sync.WaitGroup
 	for _, f := range n.store.Get().Friends {
 		wg.Add(1)
-		go func(f Friend) { defer wg.Done(); n.Ping(f) }(f)
+		go func(f Friend) {
+			defer wg.Done()
+			if f.PairSecret != "" {
+				n.Pair(f) // finish pairing that couldn't complete earlier
+			} else {
+				n.Ping(f)
+			}
+		}(f)
 	}
 	wg.Wait()
 }

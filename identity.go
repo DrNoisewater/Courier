@@ -111,9 +111,11 @@ func fingerprint(key string) string {
 
 // Invite is what you send your friend so they can add you.
 type Invite struct {
-	Name string `json:"n"`
-	Key  string `json:"k"`
-	Addr string `json:"a"`
+	Name   string     `json:"n"`
+	Key    string     `json:"k"`
+	Addr   string     `json:"a,omitempty"`
+	Relay  *RelayInfo `json:"r,omitempty"`
+	Secret string     `json:"p,omitempty"` // one-time pairing secret
 }
 
 const invitePrefix = "courier1-"
@@ -136,8 +138,15 @@ func decodeInvite(s string) (Invite, error) {
 	if !validKey(inv.Key) {
 		return inv, errors.New("invite code has an invalid key")
 	}
-	if err := validAddr(inv.Addr); err != nil {
-		return inv, err
+	if inv.Addr != "" {
+		if err := validAddr(inv.Addr); err != nil {
+			return inv, err
+		}
+	}
+	if inv.Relay != nil {
+		if err := inv.Relay.validate(); err != nil {
+			return inv, err
+		}
 	}
 	return inv, nil
 }

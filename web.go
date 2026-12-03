@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 )
 
 //go:embed ui
@@ -61,6 +62,11 @@ func (u *UI) Handler() http.Handler {
 	mux.HandleFunc("POST /api/settings", u.settings)
 	mux.HandleFunc("POST /api/friends", u.addFriend)
 	mux.HandleFunc("POST /api/friends/remove", u.removeFriend)
+	mux.HandleFunc("POST /api/relay", u.setRelay)
+	mux.HandleFunc("POST /api/invite/new", func(w http.ResponseWriter, r *http.Request) {
+		u.node.store.Update(func(c *Config) error { c.PairSecret = randomHex(16); return nil })
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
 	mux.HandleFunc("POST /api/ping", func(w http.ResponseWriter, r *http.Request) {
 		u.node.PingAll()
 		writeJSON(w, 200, map[string]bool{"ok": true})
@@ -125,31 +131,33 @@ func writeErr(w http.ResponseWriter, code int, err error) {
 	writeJSON(w, code, map[string]string{"error": err.Error()})
 }
 
-func (u *UI) myAddr(cfg Config) string {
-	if cfg.Advertise != "" {
-		return cfg.Advertise
-	}
-	return detectAddress(cfg.Port)
-}
-
 func (u *UI) state(w http.ResponseWriter, r *http.Request) {
 	cfg := u.node.store.Get()
-	addr := u.myAddr(cfg)
+	addr := u.node.MyAddr()
 	type friendOut struct {
-		Friend
+		Name        string `json:"name"`
+		Key         string `json:"key"`
+		Addr        string `json:"addr"`
+		Pending     bool   `json:"pending"`
 		Fingerprint string `json:"fingerprint"`
 		Status
 	}
 	friends := []friendOut{}
 	for _, f := range cfg.Friends {
-		friends = append(friends, friendOut{f, fingerprint(f.Key), u.node.Status(f.Key)})
+		friends = append(friends, friendOut{f.Name, f.Key, f.Addr, f.PairSecret != "", fingerprint(f.Key), u.node.Status(f.Key)})
+	}
+	relayOK, relayErr := u.node.RelayState()
+	var relay map[string]any
+	if cfg.Relay != nil {
+		relay = map[string]any{"addrs": cfg.Relay.Addrs, "connected": relayOK, "error": relayErr, "code": encodeRelayCode(*cfg.Relay)}
 	}
 	writeJSON(w, 200, map[string]any{
 		"me": map[string]any{
 			"name":        cfg.Name,
 			"key":         u.node.id.Key,
 			"fingerprint": fingerprint(u.node.id.Key),
-			"invite":      encodeInvite(Invite{Name: cfg.Name, Key: u.node.id.Key, Addr: addr}),
+			"invite":      u.node.Invite(),
+			"relay":       relay,
 			"addr":        addr,
 			"advertise":   cfg.Advertise,
 			"detected":    detectAddress(cfg.Port),
@@ -225,8 +233,14 @@ func (u *UI) addFriend(w http.ResponseWriter, r *http.Request) {
 	if len(name) > 60 {
 		name = name[:60]
 	}
-	f := Friend{Name: name, Key: inv.Key, Addr: inv.Addr}
+	f := Friend{Name: name, Key: inv.Key, Addr: inv.Addr, PairSecret: inv.Secret}
+	adoptedRelay := false
 	err = u.node.store.Update(func(c *Config) error {
+		if c.Relay == nil && inv.Relay != nil { // use the relay your friend uses
+			r := *inv.Relay
+			c.Relay = &r
+			adoptedRelay = true
+		}
 		for i := range c.Friends {
 			if c.Friends[i].Key == f.Key { // re-adding updates address/name
 				c.Friends[i] = f
@@ -240,8 +254,45 @@ func (u *UI) addFriend(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err)
 		return
 	}
-	go u.node.Ping(f)
+	if adoptedRelay {
+		u.node.kickRelay()
+	}
+	go func() {
+		if adoptedRelay {
+			time.Sleep(1500 * time.Millisecond) // let the relay connection come up
+		}
+		if f.PairSecret != "" {
+			u.node.Pair(f)
+		} else {
+			u.node.Ping(f)
+		}
+	}()
 	writeJSON(w, 200, map[string]any{"ok": true, "fingerprint": fingerprint(f.Key)})
+}
+
+func (u *UI) setRelay(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Code string `json:"code"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	var relay *RelayInfo
+	if strings.TrimSpace(in.Code) != "" {
+		ri, err := decodeRelayCode(in.Code)
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		relay = &ri
+	}
+	if err := u.node.store.Update(func(c *Config) error { c.Relay = relay; return nil }); err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+	u.node.kickRelay()
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (u *UI) removeFriend(w http.ResponseWriter, r *http.Request) {

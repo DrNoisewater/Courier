@@ -85,6 +85,7 @@ func placeFile(tmp, target string) (string, error) {
 			cand = fmt.Sprintf("%s (%d)%s", stem, i, ext)
 		}
 		if _, err := os.Lstat(cand); errors.Is(err, os.ErrNotExist) {
+			os.Chmod(tmp, 0o644) // temp files start owner-only
 			return cand, os.Rename(tmp, cand)
 		}
 	}

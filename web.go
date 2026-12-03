@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -71,7 +72,9 @@ func (u *UI) Handler() http.Handler {
 		u.node.PingAll()
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	})
+	mux.HandleFunc("POST /api/send/offer", u.offer)
 	mux.HandleFunc("POST /api/send", u.send)
+	mux.HandleFunc("POST /api/text", u.text)
 	mux.HandleFunc("POST /api/open", u.openFolder)
 	mux.HandleFunc("POST /api/quit", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]bool{"ok": true})
@@ -164,8 +167,9 @@ func (u *UI) state(w http.ResponseWriter, r *http.Request) {
 			"port":        cfg.Port,
 			"receiveDir":  cfg.ReceiveDir,
 		},
-		"friends": friends,
-		"events":  u.node.Events(),
+		"friends":  friends,
+		"events":   u.node.Events(),
+		"messages": u.node.Messages(),
 	})
 }
 
@@ -314,18 +318,66 @@ func (u *UI) removeFriend(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
+func sendErr(w http.ResponseWriter, err error) {
+	writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "retry": retryable(err)})
+}
+
+// offer asks the friend how much of the file they already have.
+func (u *UI) offer(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	size, err := strconv.ParseInt(q.Get("size"), 10, 64)
+	if err != nil || size < 0 {
+		writeErr(w, 400, errors.New("bad size"))
+		return
+	}
+	token, offset, err := u.node.OfferFile(q.Get("key"), q.Get("path"), q.Get("id"), size)
+	if err != nil {
+		sendErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"token": token, "offset": offset})
+}
+
+// send streams the request body: the rest of an offered file (?token=),
+// or a whole file in one go (?key=&path=).
 func (u *UI) send(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	if r.ContentLength < 0 {
 		writeErr(w, http.StatusLengthRequired, errors.New("file size unknown"))
 		return
 	}
-	saved, err := u.node.SendFile(q.Get("key"), q.Get("path"), r.ContentLength, r.Body)
+	var saved string
+	var err error
+	if t := q.Get("token"); t != "" {
+		saved, err = u.node.StreamFile(t, r.Body, r.ContentLength)
+	} else {
+		saved, err = u.node.SendFile(q.Get("key"), q.Get("path"), r.ContentLength, r.Body)
+	}
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, err)
+		sendErr(w, err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "saved": saved})
+}
+
+func (u *UI) text(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Key  string `json:"key"`
+		Text string `json:"text"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxText+4096)).Decode(&in); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	if strings.TrimSpace(in.Text) == "" {
+		writeErr(w, 400, errors.New("message is empty"))
+		return
+	}
+	if err := u.node.SendText(in.Key, in.Text); err != nil {
+		sendErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (u *UI) openFolder(w http.ResponseWriter, r *http.Request) {

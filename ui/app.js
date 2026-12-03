@@ -9,9 +9,17 @@ async function api(method, path, body) {
     body: body ? JSON.stringify(body) : undefined,
   });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || r.statusText);
+  if (!r.ok) { const e = new Error(j.error || r.statusText); e.retry = !!j.retry; throw e; }
   return j;
 }
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const fmtTime = (sec) => {
+  if (!isFinite(sec) || sec < 0) return "";
+  if (sec < 60) return "less than a minute left";
+  if (sec < 3600) return "about " + Math.round(sec / 60) + " min left";
+  const h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60);
+  return "about " + h + " h" + (m ? " " + m + " min" : "") + " left";
+};
 
 const fmtSize = (n) => {
   if (n < 1024) return n + " B";
@@ -45,6 +53,8 @@ async function refresh() {
   }
   renderFriends(s.friends);
   renderEvents(s.events);
+  renderMessages(s.messages);
+  notifyNew(s.events, s.messages);
 }
 
 function renderRelay(r) {
@@ -109,6 +119,24 @@ function buildFriend(f) {
     enqueue(f, filterJunk([...folderInput.files].map((x) => ({ file: x, path: x.webkitRelativePath || x.name }))));
     folderInput.value = "";
   };
+  const msgInput = card.querySelector(".msgInput"), msgSend = card.querySelector(".msgSend");
+  const sendMsg = async () => {
+    const text = msgInput.value;
+    if (!text.trim()) return;
+    msgSend.disabled = true;
+    try { await api("POST", "/api/text", { key: f.key, text }); msgInput.value = ""; msgInput.rows = 1; refresh(); }
+    catch (e) { alert("Couldn't send: " + e.message); }
+    msgSend.disabled = false;
+  };
+  msgSend.onclick = sendMsg;
+  msgInput.onkeydown = (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendMsg(); } };
+  msgInput.oninput = () => { msgInput.rows = Math.min(10, Math.max(1, msgInput.value.split("\n").length)); };
+  card.querySelector(".cancel").onclick = () => {
+    const q = queues.get(f.key);
+    if (!q || !q.running || !confirm("Cancel the remaining transfers? Partly sent files can resume if you send them again later.")) return;
+    q.cancelled = true; q.items = [];
+    if (q.xhr) q.xhr.abort();
+  };
   drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
   drop.ondragleave = () => drop.classList.remove("over");
   drop.ondrop = async (e) => {
@@ -152,61 +180,181 @@ async function walk(entry, prefix, out) {
 }
 
 // ---------- sending ----------
+// Each file gets a stable id from friend + path + size + modified time, so
+// sending the same file again after a drop resumes instead of restarting.
+async function transferId(key, it) {
+  const src = `${key}|${it.path}|${it.file.size}|${it.file.lastModified}`;
+  const h = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(src)));
+  return [...h.slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 function enqueue(friend, items) {
   if (!items.length) return;
   let q = queues.get(friend.key);
-  if (!q || !q.running) q = { items: [], running: false, done: 0, failed: 0, total: 0, current: "", frac: 0, friend };
+  if (!q || !q.running) {
+    q = { items: [], running: false, done: 0, failed: 0, total: 0, totalBytes: 0, doneBytes: 0,
+          current: null, curSent: 0, rate: 0, note: "", friend, cancelled: false, xhr: null };
+  }
   q.items.push(...items);
   q.total += items.length;
+  q.totalBytes += items.reduce((a, it) => a + it.file.size, 0);
   queues.set(friend.key, q);
   if (!q.running) runQueue(friend.key);
 }
 
+const MAX_TRIES = 40; // with backoff ≈ 35 minutes of retrying per file
+
 async function runQueue(key) {
   const q = queues.get(key);
   q.running = true;
-  while (q.items.length) {
+  while (q.items.length && !q.cancelled) {
     const it = q.items.shift();
-    q.current = it.path; q.frac = 0;
-    paintProgress(key);
-    try {
-      await sendOne(key, it, (fr) => { q.frac = fr; paintProgress(key); });
-    } catch (e) {
-      q.failed++;
+    q.current = it; q.curSent = 0; q.note = "";
+    for (let attempt = 1; ; attempt++) {
+      paintProgress(key);
+      try {
+        await sendOne(key, it, q);
+        q.note = "";
+        break;
+      } catch (e) {
+        if (q.cancelled) break;
+        if (!e.retry || attempt >= MAX_TRIES) { q.failed++; q.note = ""; break; }
+        const wait = Math.min(60, 5 * 2 ** Math.min(attempt - 1, 4));
+        for (let t = wait; t > 0 && !q.cancelled; t--) {
+          q.note = `${shortErr(e.message)} — retrying in ${t}s, will pick up where it stopped`;
+          paintProgress(key);
+          await sleep(1000);
+        }
+      }
     }
+    q.doneBytes += it.file.size;
     q.done++;
     refresh();
   }
-  q.running = false; q.current = ""; q.frac = 1;
+  q.running = false; q.current = null;
   paintProgress(key);
 }
 
-function sendOne(key, it, onProgress) {
+const shortErr = (m) => {
+  if (/connection|tcp|EOF|reset|broken pipe|network error/i.test(m) && !/offline/.test(m)) return "Connection dropped";
+  return m.length > 80 ? m.slice(0, 77) + "…" : m;
+};
+
+async function sendOne(key, it, q) {
+  const id = await transferId(key, it);
+  const qs = `key=${encodeURIComponent(key)}&path=${encodeURIComponent(it.path)}&size=${it.file.size}&id=${id}`;
+  const offer = await api("POST", "/api/send/offer?" + qs);
+  const offset = offer.offset || 0;
+  q.resumedAt = offset;
+  q.note = "";
+  q.curSent = offset;
+  let lastT = performance.now(), lastB = offset;
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
-    x.open("POST", `/api/send?key=${encodeURIComponent(key)}&path=${encodeURIComponent(it.path)}`);
+    q.xhr = x;
+    x.open("POST", "/api/send?token=" + encodeURIComponent(offer.token));
     x.setRequestHeader("X-Courier", "1");
-    x.upload.onprogress = (e) => onProgress(e.total ? e.loaded / e.total : 0);
-    x.onload = () => {
-      let j = {}; try { j = JSON.parse(x.responseText); } catch {}
-      x.status < 300 ? resolve(j) : reject(new Error(j.error || "HTTP " + x.status));
+    x.upload.onprogress = (e) => {
+      q.curSent = offset + e.loaded;
+      const now = performance.now();
+      if (now - lastT > 500) {
+        const r = ((q.curSent - lastB) / (now - lastT)) * 1000;
+        q.rate = q.rate ? q.rate * 0.7 + r * 0.3 : r;
+        lastT = now; lastB = q.curSent;
+      }
+      paintProgress(key);
     };
-    x.onerror = () => reject(new Error("network error"));
-    x.send(it.file);
+    x.onload = () => {
+      q.xhr = null;
+      let j = {}; try { j = JSON.parse(x.responseText); } catch {}
+      if (x.status < 300) return resolve(j);
+      const err = new Error(j.error || "HTTP " + x.status); err.retry = !!j.retry; reject(err);
+    };
+    x.onerror = () => { q.xhr = null; const e = new Error("connection error"); e.retry = true; reject(e); };
+    x.onabort = () => { q.xhr = null; reject(new Error("cancelled")); };
+    x.send(it.file.slice(offset));
   });
 }
 
 function paintProgress(key) {
   const q = queues.get(key), card = cards.get(key);
   if (!q || !card) return;
-  const box = card.querySelector(".progress");
-  box.classList.remove("hidden");
-  const overall = q.total ? (q.done + (q.running ? q.frac : 0)) / q.total : 1;
-  card.querySelector(".fill").style.width = (overall * 100).toFixed(1) + "%";
-  card.querySelector(".ptext").textContent = q.running
-    ? `Sending ${q.done + 1} of ${q.total} — ${q.current} (${Math.round(q.frac * 100)}%)`
-    : `Done: ${q.total - q.failed} of ${q.total} sent` + (q.failed ? ` · ${q.failed} failed (see Activity)` : " ✓");
+  card.querySelector(".progress").classList.remove("hidden");
+  card.querySelector(".cancel").classList.toggle("hidden", !q.running);
+  const sentBytes = q.doneBytes + (q.running && q.current ? q.curSent : 0);
+  const overall = q.totalBytes ? sentBytes / q.totalBytes : q.total ? q.done / q.total : 1;
+  card.querySelector(".fill").style.width = Math.min(100, overall * 100).toFixed(1) + "%";
+  let text;
+  if (q.running && q.current) {
+    const it = q.current, pct = it.file.size ? Math.floor((q.curSent / it.file.size) * 100) : 100;
+    text = `Sending ${q.done + 1} of ${q.total} — ${it.path} · ${pct}%`;
+    if (q.note) text += ` · ${q.note}`;
+    else if (q.rate > 0) {
+      const left = (q.totalBytes - sentBytes) / q.rate;
+      text += ` · ${fmtSize(q.rate)}/s` + (left > 5 ? ` · ${fmtTime(left)}` : "");
+    }
+    if (q.resumedAt && !q.note) text += ` · resumed at ${fmtSize(q.resumedAt)}`;
+  } else if (q.cancelled) {
+    text = `Cancelled — ${q.done - q.failed} of ${q.total} sent. Send again to resume.`;
+  } else {
+    text = `Done: ${q.total - q.failed} of ${q.total} sent (${fmtSize(q.totalBytes)})` + (q.failed ? ` · ${q.failed} failed (see Activity)` : " ✓");
+  }
+  card.querySelector(".ptext").textContent = text;
+  card.querySelector(".ptext").title = text;
 }
+
+// ---------- messages ----------
+let msgSig = "";
+function renderMessages(msgs) {
+  const sig = msgs.length + ":" + (msgs[0] ? msgs[0].time : "");
+  if (sig === msgSig) return;
+  msgSig = sig;
+  const ul = $("messages");
+  ul.replaceChildren();
+  $("noMessages").classList.toggle("hidden", msgs.length > 0);
+  for (const m of msgs) {
+    const li = el("li");
+    const head = el("div", "mhead");
+    head.append(
+      el("span", m.dir, m.dir === "in" ? "↓" : "↑"),
+      el("span", "who", `${m.dir === "in" ? "from" : "to"} ${m.friend} · ${new Date(m.time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`),
+    );
+    const copy = el("button", "ghost small", "Copy");
+    copy.onclick = async () => {
+      try { await navigator.clipboard.writeText(m.text); copy.textContent = "Copied ✓"; } catch { copy.textContent = "Copy failed"; }
+      setTimeout(() => (copy.textContent = "Copy"), 1500);
+    };
+    head.append(copy);
+    li.append(head, el("pre", "", m.text)); // shown as plain text, never rendered as HTML
+    ul.append(li);
+  }
+}
+
+// ---------- notifications ----------
+let seenUntil = null, unread = 0;
+function notifyNew(events, msgs) {
+  const items = [
+    ...events.filter((e) => e.ok && (e.dir === "in" || e.dir === "pair")).map((e) => ({ t: e.time, title: e.dir === "pair" ? `${e.friend} connected with you` : `${e.friend} sent you a file`, body: e.dir === "pair" ? "" : `${e.name} (${fmtSize(e.size)})` })),
+    ...msgs.filter((m) => m.dir === "in").map((m) => ({ t: m.time, title: `Message from ${m.friend}`, body: m.text.slice(0, 140) })),
+  ];
+  const newest = items.reduce((a, i) => (i.t > a ? i.t : a), "");
+  if (seenUntil === null) { seenUntil = newest; return; } // don't notify for old stuff on load
+  const fresh = items.filter((i) => i.t > seenUntil);
+  if (newest > seenUntil) seenUntil = newest;
+  if (!fresh.length) return;
+  if (document.hidden) { unread += fresh.length; document.title = `(${unread}) Courier`; }
+  if ("Notification" in window && Notification.permission === "granted") {
+    const first = fresh[0];
+    new Notification(fresh.length > 1 ? `${fresh.length} new items in Courier` : first.title, { body: fresh.length > 1 ? fresh.map((i) => i.title).join("\n") : first.body, tag: "courier" });
+  }
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { unread = 0; document.title = "Courier"; } });
+if ("Notification" in window && Notification.permission === "default") $("notifyBtn").classList.remove("hidden");
+$("notifyBtn").onclick = async () => {
+  const p = await Notification.requestPermission();
+  $("notifyBtn").classList.add("hidden");
+  if (p === "granted") new Notification("Courier notifications are on", { body: "You'll be told when files or messages arrive." });
+};
 
 // ---------- activity ----------
 let eventSig = "";

@@ -55,6 +55,8 @@ func main() {
 	defer cancel()
 	go node.pingLoop(ctx)
 	go node.relayLoop(ctx.Done())
+	go node.keepAwakeLoop(ctx.Done())
+	go cleanStaleParts(cfg.ReceiveDir)
 
 	ui, err := NewUI(node, *uiPort, *dataDir)
 	if err != nil {

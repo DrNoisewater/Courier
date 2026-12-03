@@ -31,6 +31,17 @@ Each invite code works **once**. After it's used, a fresh code appears for the n
 
 Received files go to `Courier Received\<friend's name>\`. Both of you need Courier open to transfer.
 
+## Features
+
+- **Drag and drop files or whole folders.** Coding junk like `.git` and `node_modules` is skipped by default.
+- **Resumable transfers.** If the connection drops, Wi-Fi blips, or your friend closes Courier, it retries automatically and continues from the last verified 4 MB chunk. Sending the same file again later also resumes. Unfinished partial files are cleaned up after 7 days.
+- **Automatic retry.** Courier keeps retrying for about 35 minutes while your friend is offline, so you can queue files and walk away.
+- **Free-space check.** Your friend's PC refuses a file it doesn't have room for before any data is sent, instead of filling the disk partway through.
+- **Stays awake.** Windows won't go to sleep while a transfer is running.
+- **Speed and time left** on every transfer, plus a **Cancel** button.
+- **Messages and snippets.** Send links, commands, or code to each other, with a one-click Copy. They're shown as plain text, never run or rendered.
+- **Desktop notifications** when files, messages, or new friends arrive. These need the Courier tab to stay open in your browser.
+
 ## How it's secured
 
 | What | How |
@@ -41,7 +52,7 @@ Received files go to `Courier Received\<friend's name>\`. Both of you need Couri
 | Strangers | A device that isn't on your friends list can only attempt pairing. Any file request from it is refused before anything touches your disk. |
 | Impostors | If anything answers in your friend's place, its key won't match and Courier refuses to send. The relay's key is pinned too. |
 | Relay abuse | The relay needs a secret token, which is included in your invite codes. Without it, the relay drops the connection. |
-| Integrity | Every file is checked with SHA-256 end to end. Corrupted files are thrown away. |
+| Integrity | Every 4 MB chunk is checked with SHA-256 before it's written. A partial file only ever holds verified data, so resuming can't corrupt it. A file that changed since the last attempt starts over instead of mixing versions. |
 | Your disk | Incoming files can only land in `Courier Received\<friend>\`. Existing files are never overwritten, and nothing is opened or run automatically. |
 | Control panel | Listens on `127.0.0.1` only and needs a secret cookie. Host-header and custom-header checks stop websites from controlling it. |
 
@@ -60,7 +71,7 @@ go test ./...
 GOOS=windows GOARCH=amd64 go build -o Courier.exe .
 ```
 
-Pushing a tag like `v0.2.0` builds Windows, macOS and Linux binaries and attaches them to a GitHub release. `Courier relay` runs the relay without Docker.
+Pushing a tag like `v0.3.0` builds Windows, macOS and Linux binaries and attaches them to a GitHub release. `Courier relay` runs the relay without Docker.
 
 ## Layout
 
@@ -78,8 +89,8 @@ Dockerfile, docker-compose.yml   relay for your homelab
 
 ## Ideas for next versions
 
-- Resume interrupted transfers, which matters for very large files
-- Tray icon instead of a console window
-- Keep the PC awake during transfers
-- Free-space check before accepting a file
-- Shared folder sync
+- Tray icon and start with Windows, instead of a console window
+- Shared folder sync (a project folder that stays mirrored on both PCs)
+- Send several small files over one connection, for folders with thousands of files
+- Optional "ask before accepting" for big files
+- Message history that survives restarts

@@ -14,6 +14,7 @@
     <code id="myFp" title="Your fingerprint — your friend should see the same code next to your name"></code>
   </div>
   <div class="hdr-actions">
+    <button id="notifyBtn" class="ghost hidden">🔔 Turn on notifications</button>
     <button id="openFolder" class="ghost">Open received folder</button>
     <button id="quit" class="ghost danger">Quit</button>
   </div>
@@ -31,6 +32,12 @@
         No friends yet. Swap invite codes below — you both have to add each other.
       </div>
       <label class="check"><input type="checkbox" id="skipJunk" checked> When sending folders, skip <code>.git</code>, <code>node_modules</code>, <code>__pycache__</code>, <code>.venv</code>, <code>.vs</code></label>
+    </div>
+
+    <div class="card">
+      <h2>Messages</h2>
+      <ul id="messages" class="messages"></ul>
+      <div id="noMessages" class="empty">Send links, commands or code snippets from a friend's card above.</div>
     </div>
 
     <div class="card">
@@ -114,7 +121,11 @@
     </div>
     <div class="progress hidden">
       <div class="bar"><div class="fill"></div></div>
-      <div class="ptext"></div>
+      <div class="prow"><div class="ptext"></div><button class="ghost small danger cancel hidden">Cancel</button></div>
+    </div>
+    <div class="msgrow">
+      <textarea class="msgInput" rows="1" placeholder="Message, link or code snippet… (Ctrl+Enter to send)"></textarea>
+      <button class="small msgSend">Send</button>
     </div>
   </div>
 </template>

@@ -2,20 +2,15 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
-	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -37,15 +32,17 @@ type header struct {
 	Type   string `json:"type"`
 	Name   string `json:"name,omitempty"`
 	Size   int64  `json:"size,omitempty"`
+	ID     string `json:"id,omitempty"`     // file: stable transfer id, enables resume
 	Secret string `json:"secret,omitempty"` // pair only
 	Addr   string `json:"addr,omitempty"`   // pair only
 }
 
 type reply struct {
-	OK    bool   `json:"ok"`
-	Error string `json:"error,omitempty"`
-	Name  string `json:"name,omitempty"`
-	Saved string `json:"saved,omitempty"`
+	OK     bool   `json:"ok"`
+	Error  string `json:"error,omitempty"`
+	Name   string `json:"name,omitempty"`
+	Saved  string `json:"saved,omitempty"`
+	Offset int64  `json:"offset,omitempty"` // file: bytes already received
 }
 
 type Status struct {
@@ -78,10 +75,14 @@ type Node struct {
 	relayErr string
 
 	relayKick chan struct{}
+
+	outgoing map[string]*outgoing // offered transfers waiting for their data
+	messages []Message
+	active   int // transfers in progress (keeps the PC awake)
 }
 
 func NewNode(id *Identity, store *Store) *Node {
-	return &Node{id: id, store: store, status: map[string]Status{}, route: map[string]string{}, relayKick: make(chan struct{}, 1)}
+	return &Node{id: id, store: store, status: map[string]Status{}, route: map[string]string{}, relayKick: make(chan struct{}, 1), outgoing: map[string]*outgoing{}}
 }
 
 // MyAddr is the direct address advertised in invite codes.
@@ -212,86 +213,11 @@ func (n *Node) handle(c *tls.Conn) {
 		enc.Encode(reply{OK: true, Name: n.store.Get().Name})
 	case "file":
 		n.receiveFile(br, enc, friend, h)
+	case "text":
+		n.receiveText(br, enc, friend, h)
 	default:
 		enc.Encode(reply{Error: "unknown request"})
 	}
-}
-
-func (n *Node) receiveFile(br *bufio.Reader, enc *json.Encoder, friend Friend, h header) {
-	ev := Event{Time: time.Now(), Dir: "in", Friend: friend.Name, Name: h.Name, Size: h.Size}
-	fail := func(err error, tell bool) {
-		if tell {
-			enc.Encode(reply{Error: err.Error()})
-		}
-		ev.Error = err.Error()
-		n.addEvent(ev)
-		log.Printf("receive %q from %s failed: %v", h.Name, friend.Name, err)
-	}
-
-	rel, err := cleanRelPath(h.Name)
-	if err != nil {
-		fail(err, true)
-		return
-	}
-	ev.Name = rel
-	if h.Size < 0 {
-		fail(errors.New("bad size"), true)
-		return
-	}
-	base := filepath.Join(n.store.Get().ReceiveDir, safeSegment(friend.Name))
-	target := filepath.Join(base, filepath.FromSlash(rel))
-	if !within(base, target) {
-		fail(errors.New("unsafe path"), true)
-		return
-	}
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		fail(fmt.Errorf("can't create folder: %w", err), true)
-		return
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(target), ".courier-*.part")
-	if err != nil {
-		fail(fmt.Errorf("can't create file: %w", err), true)
-		return
-	}
-	tmpName := tmp.Name()
-	defer func() {
-		tmp.Close()
-		if tmpName != "" {
-			os.Remove(tmpName)
-		}
-	}()
-	enc.Encode(reply{OK: true})
-
-	sum := sha256.New()
-	if _, err := io.CopyN(io.MultiWriter(tmp, sum), br, h.Size); err != nil {
-		fail(fmt.Errorf("transfer interrupted: %w", err), false)
-		return
-	}
-	var theirSum [32]byte
-	if _, err := io.ReadFull(br, theirSum[:]); err != nil {
-		fail(fmt.Errorf("transfer interrupted: %w", err), false)
-		return
-	}
-	if !bytes.Equal(theirSum[:], sum.Sum(nil)) {
-		fail(errors.New("checksum mismatch — file was corrupted in transit"), true)
-		return
-	}
-	if err := tmp.Close(); err != nil {
-		fail(err, true)
-		return
-	}
-	final, err := placeFile(tmpName, target)
-	if err != nil {
-		fail(err, true)
-		return
-	}
-	tmpName = ""
-	rp, _ := filepath.Rel(base, final)
-	enc.Encode(reply{OK: true, Saved: filepath.ToSlash(rp)})
-	ev.OK = true
-	ev.Name = filepath.ToSlash(rp)
-	n.addEvent(ev)
-	log.Printf("received %s from %s (%d bytes)", final, friend.Name, h.Size)
 }
 
 // dial reaches a friend directly if possible (same network / Tailscale /
@@ -417,65 +343,6 @@ func (n *Node) acceptPair(enc *json.Encoder, key string, h header) {
 	n.addEvent(Event{Time: time.Now(), Dir: "pair", Friend: name, Name: "added you as a friend", OK: true})
 	log.Printf("%s (%s) added you as a friend", name, fingerprint(key))
 	enc.Encode(reply{OK: true, Name: n.store.Get().Name})
-}
-
-// SendFile streams size bytes from r to the friend with the given key.
-func (n *Node) SendFile(key, name string, size int64, r io.Reader) (string, error) {
-	f, ok := n.store.FriendByKey(key)
-	if !ok {
-		return "", errors.New("unknown friend")
-	}
-	ev := Event{Time: time.Now(), Dir: "out", Friend: f.Name, Name: name, Size: size}
-	saved, err := n.sendFile(f, name, size, r)
-	if err != nil {
-		ev.Error = err.Error()
-	} else {
-		ev.OK = true
-		ev.Name = saved
-	}
-	n.addEvent(ev)
-	return saved, err
-}
-
-func (n *Node) sendFile(f Friend, name string, size int64, r io.Reader) (string, error) {
-	rel, err := cleanRelPath(name)
-	if err != nil {
-		return "", err
-	}
-	c, err := n.dial(f, 10*time.Second)
-	if err != nil {
-		return "", err
-	}
-	defer c.Close()
-	n.setStatus(f.Key, true, "")
-	ic := idleConn{c}
-	br := bufio.NewReaderSize(ic, maxHeader)
-	if err := json.NewEncoder(ic).Encode(header{Type: "file", Name: rel, Size: size}); err != nil {
-		return "", err
-	}
-	var rp reply
-	if err := readJSON(br, &rp); err != nil {
-		return "", fmt.Errorf("no answer from %s: %w", f.Name, err)
-	}
-	if !rp.OK {
-		return "", fmt.Errorf("%s refused: %s", f.Name, rp.Error)
-	}
-	sum := sha256.New()
-	bw := bufio.NewWriterSize(ic, 256<<10)
-	if _, err := io.CopyN(io.MultiWriter(bw, sum), r, size); err != nil {
-		return "", fmt.Errorf("sending: %w", err)
-	}
-	bw.Write(sum.Sum(nil))
-	if err := bw.Flush(); err != nil {
-		return "", fmt.Errorf("sending: %w", err)
-	}
-	if err := readJSON(br, &rp); err != nil {
-		return "", fmt.Errorf("no confirmation from %s: %w", f.Name, err)
-	}
-	if !rp.OK {
-		return "", fmt.Errorf("%s: %s", f.Name, rp.Error)
-	}
-	return rp.Saved, nil
 }
 
 func (n *Node) Ping(f Friend) {

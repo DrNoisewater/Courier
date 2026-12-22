@@ -23,8 +23,15 @@ type Config struct {
 	Advertise  string     `json:"advertise,omitempty"` // address put in your invite; blank = auto-detect
 	ReceiveDir string     `json:"receiveDir"`
 	Relay      *RelayInfo `json:"relay,omitempty"`
-	PairSecret string     `json:"pairSecret"` // one-time secret inside your invite code
+	PairCode   string     `json:"pairCode"`   // your invite code: four words, good for one friend
+	PairSecret string     `json:"pairSecret"` // one-time secret made from it
 	Friends    []Friend   `json:"friends"`
+
+	// Advanced, config file only: stay off the public services that help
+	// friends find each other (see signal.go), or use different ones.
+	LANOnly     bool     `json:"lanOnly,omitempty"`
+	Boards      []string `json:"boards,omitempty"`
+	StunServers []string `json:"stunServers,omitempty"`
 }
 
 // Store is the config file, safe for concurrent use.
@@ -59,8 +66,8 @@ func loadStore(dir string) (*Store, error) {
 		home, _ := os.UserHomeDir()
 		s.cfg.ReceiveDir = filepath.Join(home, "Courier Received")
 	}
-	if s.cfg.PairSecret == "" {
-		s.cfg.PairSecret = randomHex(16)
+	if s.cfg.PairSecret == "" || s.cfg.PairCode == "" {
+		s.cfg.renewInvite()
 	}
 	return s, s.save()
 }

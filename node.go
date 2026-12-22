@@ -406,7 +406,7 @@ func (n *Node) acceptPair(enc *json.Encoder, key string, h header) {
 			return errors.New("invite code already used or replaced — ask for a new one")
 		}
 		c.Friends = append(c.Friends, Friend{Name: name, Key: key, Addr: addr})
-		c.PairSecret = randomHex(16) // invite codes work once
+		c.renewInvite() // invite codes work once
 		return nil
 	})
 	if err != nil {

@@ -76,7 +76,7 @@ func (u *UI) Handler() http.Handler {
 		w.Write(faviconOnce())
 	})
 	mux.HandleFunc("POST /api/invite/new", func(w http.ResponseWriter, r *http.Request) {
-		u.node.store.Update(func(c *Config) error { c.PairSecret = randomHex(16); return nil })
+		u.node.store.Update(func(c *Config) error { c.renewInvite(); return nil })
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	})
 	mux.HandleFunc("POST /api/clip", u.saveClip)
@@ -181,6 +181,7 @@ func (u *UI) state(w http.ResponseWriter, r *http.Request) {
 			"name":          cfg.Name,
 			"key":           u.node.id.Key,
 			"fingerprint":   fingerprint(u.node.id.Key),
+			"code":          cfg.PairCode,
 			"invite":        u.node.Invite(),
 			"relay":         relay,
 			"net":           u.node.NetState(),
@@ -247,7 +248,20 @@ func (u *UI) addFriend(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	inv, err := decodeInvite(in.Invite)
+	var inv Invite
+	var err error
+	if strings.Contains(in.Invite, invitePrefix) {
+		inv, err = decodeInvite(in.Invite)
+	} else {
+		var code string
+		if code, err = parseCode(in.Invite); err == nil {
+			if code == u.node.store.Get().PairCode {
+				err = errors.New("that's your own invite code — type your friend's")
+			} else {
+				inv, err = u.node.lookUpCode(code)
+			}
+		}
+	}
 	if err != nil {
 		writeErr(w, 400, err)
 		return

@@ -103,3 +103,5 @@ details summary { cursor: pointer; color: var(--muted); font-size: 12px; margin:
 #rec input[type=range] { width: 100%; padding: 0; }
 #recNote:empty { display: none; }
 button:disabled { opacity: .5; cursor: default; }
+.code { font: 600 19px ui-monospace, Consolas, monospace; text-align: center; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 14px 8px; margin: 8px 0 10px; user-select: all; overflow-wrap: anywhere; }
+.side .row { flex-wrap: wrap; }

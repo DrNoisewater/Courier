@@ -166,7 +166,22 @@ func (p *p2p) accept(c *quic.Conn) {
 			return
 		}
 	}
+	// A caller tries all our addresses at once and drops all but the first to
+	// connect, without a goodbye. The one it kept is the one it uses, so wait
+	// for that before counting on this link ourselves.
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	st, err := c.AcceptStream(ctx)
+	if err != nil {
+		c.CloseWithError(0, "unused")
+		return
+	}
+	go p.answer(st, c)
 	p.serve(key, c)
+}
+
+func (p *p2p) answer(st *quic.Stream, c *quic.Conn) {
+	p.n.handle(tls.Server(streamConn{st, c}, p.n.serverTLS()))
 }
 
 // serve answers requests on a link until it drops. Either side can open
@@ -181,7 +196,7 @@ func (p *p2p) serve(key string, c *quic.Conn) {
 		if err != nil {
 			break
 		}
-		go p.n.handle(tls.Server(streamConn{st, c}, p.n.serverTLS()))
+		go p.answer(st, c)
 	}
 	p.mu.Lock()
 	p.conns[key] = slices.DeleteFunc(p.conns[key], func(x *quic.Conn) bool { return x == c })
@@ -353,6 +368,12 @@ func (p *p2p) call(f Friend) (*quic.Conn, error) {
 }
 
 func (p *p2p) onSignal(c channel, s note) {
+	if c.found != nil || s.Kind == "who" {
+		if c.peer == "" { // only ever on invite code lines
+			p.n.onLookup(c, s)
+		}
+		return
+	}
 	addrs := parseAddrs(s.Addrs)
 	switch s.Kind {
 	case "call":

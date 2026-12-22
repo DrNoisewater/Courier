@@ -33,6 +33,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"math/big"
 	"net"
 	"slices"
@@ -44,17 +45,20 @@ var defaultBoards = []string{"broker.emqx.io:8883", "broker.hivemq.com:8883", "t
 
 // note is one message on a board.
 type note struct {
-	Kind  string   `json:"k"` // "call" (I want to connect) or "answer"
-	From  string   `json:"f"` // sender's key
-	ID    string   `json:"i"` // ties an answer to its call
-	Addrs []string `json:"a"` // where the sender can be reached right now
+	Kind  string   `json:"k"`           // "call" (I want to connect) or "answer"; "who" and "me" look up an invite code
+	From  string   `json:"f"`           // sender's key
+	ID    string   `json:"i"`           // ties an answer to its call
+	Addrs []string `json:"a,omitempty"` // where the sender can be reached right now
+
+	Invite string `json:"v,omitempty"` // full invite, for someone who typed our four words (code.go)
 }
 
 // channel is a private two-way line between two people: one topic each way.
 type channel struct {
 	out, in string
 	seal    cipher.AEAD
-	peer    string // the friend's key; "" on our own invite, where anyone holding the code may write
+	peer    string      // the friend's key; "" on our own invite, where anyone holding the code may write
+	found   chan Invite // set while we're looking up someone's code
 }
 
 func newChannel(secret []byte, me, them, peer string) (channel, error) {
@@ -148,12 +152,13 @@ type signaler struct {
 
 	mu      sync.Mutex
 	secrets map[string][]byte    // friend key -> shared secret
+	lookups map[string]channel   // codes being looked up right now
 	seen    map[string]time.Time // notes arrive once per board: act on the first
 	up      int
 }
 
 func newSignaler(n *Node, addrs []string) *signaler {
-	s := &signaler{n: n, secrets: map[string][]byte{}, seen: map[string]time.Time{}}
+	s := &signaler{n: n, secrets: map[string][]byte{}, lookups: map[string]channel{}, seen: map[string]time.Time{}}
 	for _, a := range addrs {
 		s.boards = append(s.boards, &board{addr: a, subs: map[string]bool{}})
 	}
@@ -200,7 +205,9 @@ func (s *signaler) friendChannels(f Friend) []channel {
 
 func (s *signaler) channels() map[string]channel {
 	cfg := s.n.store.Get()
-	m := map[string]channel{}
+	s.mu.Lock()
+	m := maps.Clone(s.lookups)
+	s.mu.Unlock()
 	for _, f := range cfg.Friends {
 		for _, c := range s.friendChannels(f) {
 			m[c.in] = c

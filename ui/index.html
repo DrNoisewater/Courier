@@ -31,7 +31,7 @@
       </div>
       <div id="friends"></div>
       <div id="noFriends" class="empty hidden">
-        No friends yet. Send someone your invite code, or paste the one they sent you. Only one of you needs to do it.
+        No friends yet. Give someone your four-word code, or type in theirs. Only one of you needs to do it.
       </div>
       <label class="check"><input type="checkbox" id="skipJunk" checked> When sending folders, skip <code>.git</code>, <code>node_modules</code>, <code>__pycache__</code>, <code>.venv</code>, <code>.vs</code></label>
     </div>
@@ -57,18 +57,24 @@
   <section class="col side">
     <div class="card">
       <h2>Invite someone</h2>
-      <p class="hint">Send this code to the person you want to share with. They paste it into their Courier and you're both connected — nothing to do on your side.</p>
-      <textarea id="invite" readonly rows="4"></textarea>
+      <p class="hint">Text these four words to a friend, or just say them out loud. They type them into their Courier and you're connected.</p>
+      <div id="code" class="code"></div>
       <div class="row">
-        <button id="copyInvite">Copy invite code</button>
+        <button id="copyMsg">Copy message</button>
+        <button id="copyCode" class="ghost small">Copy just the code</button>
         <button id="newInvite" class="ghost small">New code</button>
       </div>
-      <p class="hint">Each code works <b>once</b>, for one person. A new one appears after it's used.</p>
+      <p class="hint">The message includes a link to get Courier. Keep Courier open until they've connected. Each code works <b>once</b>, for one person, and then a new one appears.</p>
+      <details>
+        <summary>Long code (works without the internet)</summary>
+        <textarea id="invite" readonly rows="4"></textarea>
+        <button id="copyInvite" class="small">Copy long code</button>
+      </details>
     </div>
 
     <div class="card">
       <h2>Got an invite code?</h2>
-      <textarea id="friendInvite" rows="4" placeholder="Paste the invite code you were sent"></textarea>
+      <textarea id="friendInvite" rows="2" placeholder="Type the four words, or paste the message"></textarea>
       <input id="friendName" placeholder="Nickname (optional)">
       <button id="addFriend">Connect</button>
       <p id="addMsg" class="hint"></p>

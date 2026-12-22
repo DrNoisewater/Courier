@@ -5,6 +5,8 @@
 - **Decisions**
   - Finding each other: public MQTT brokers + STUN, because it needs no account and no server. Payloads are sealed, so brokers are untrusted (that's why their certificates aren't checked).
   - QUIC (quic-go) for the punched path. The normal friend-to-friend TLS runs inside each stream, so all trust rules are the same on every route.
+  - Invite codes are four words (44 random bits, stretched with PBKDF2) that open a sealed line to fetch the full invite. Three words would need a PAKE to be safe against someone recording the brokers.
+  - Accepted links only count once used: callers try many addresses and drop the losers silently, which otherwise left dead links that stalled sending.
   - The relay is now optional, under Settings → Advanced.
   - Clips go to disk first (`outbox.json` + `My recordings`), then get delivered. Dragged files still upload from the open page.
 - **Checked:** two PCs behind separate simulated home routers paired and moved a 60 MB file; recorder tried in Chromium with a fake mic and camera.

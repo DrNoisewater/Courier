@@ -165,6 +165,13 @@ func TestConnectWithOnlyAnInviteCode(t *testing.T) {
 	if _, ok := alice.store.FriendByKey(bob.id.Key); !ok {
 		t.Fatal("Alice didn't get Bob as a friend")
 	}
+	// Bob tried several of Alice's addresses; she must only count the one he kept.
+	alice.p2p.mu.Lock()
+	links := len(alice.p2p.conns[bob.id.Key])
+	alice.p2p.mu.Unlock()
+	if links != 1 {
+		t.Fatalf("Alice counts %d links to Bob, want 1", links)
+	}
 
 	data := make([]byte, 9<<20+5)
 	rand.Read(data)
@@ -192,7 +199,7 @@ func TestStrangerCannotLink(t *testing.T) {
 	goOnline(t, mallory, board, stun)
 	// Mallory knows Alice's key but has a used-up invite code.
 	inv, _ := decodeInvite(alice.Invite())
-	alice.store.Update(func(c *Config) error { c.PairSecret = randomHex(16); return nil })
+	alice.store.Update(func(c *Config) error { c.renewInvite(); return nil })
 	inv.Relay, inv.Addr = nil, ""
 	if err := mallory.Pair(useInvite(t, mallory, encodeInvite(inv))); err == nil {
 		t.Fatal("a used invite code still worked")
@@ -260,4 +267,44 @@ func TestQueuedClipArrivesWhenFriendComesOnline(t *testing.T) {
 	got := filepath.Join(bob.store.Get().ReceiveDir, "Alice", "solo.wav")
 	waitUntil(t, "the clip", func() bool { b, _ := os.ReadFile(got); return string(b) == "twang" })
 	waitUntil(t, "the queue to empty", func() bool { return len(alice.outbox.list()) == 0 })
+}
+
+func TestFourWordCode(t *testing.T) {
+	board, stun := fakeBoard(t, "127.0.0.1:0"), fakeStun(t, "127.0.0.1:0")
+	alice, bob := newTestNode(t, "Alice"), newTestNode(t, "Bob")
+	goOnline(t, alice, board, stun)
+	goOnline(t, bob, board, stun)
+
+	code := alice.store.Get().PairCode
+	typed, err := parseCode("Let's use Courier! Type this in: " + strings.ToUpper(code) + "\nSee you there.")
+	if err != nil || typed != code {
+		t.Fatalf("read %q as %q (%v)", code, typed, err)
+	}
+	inv, err := bob.lookUpCode(typed)
+	if err != nil || inv.Key != alice.id.Key {
+		t.Fatalf("got %+v, %v", inv, err)
+	}
+	inv.Relay, inv.Addr = nil, ""
+	if err := bob.Pair(useInvite(t, bob, encodeInvite(inv))); err != nil {
+		t.Fatal(err)
+	}
+	if c := alice.store.Get().PairCode; c == code {
+		t.Fatal("the code still works after being used")
+	}
+}
+
+func TestParseCode(t *testing.T) {
+	for in, want := range map[string]string{
+		"guitar-tiger-river-moon": "guitar-tiger-river-moon", " Guitar  tiger, RIVER moon ": "guitar-tiger-river-moon", "guit tige rive moon": "guitar-tiger-river-moon",
+	} {
+		if got, err := parseCode(in); err != nil || got != want {
+			t.Errorf("%q: %q %v", in, got, err)
+		}
+	}
+	if _, err := parseCode("giutar tiger river moon"); err == nil || !strings.Contains(err.Error(), `"guitar"`) {
+		t.Errorf("no helpful suggestion: %v", err)
+	}
+	if _, err := parseCode("tiger river"); err == nil {
+		t.Error("accepted two words")
+	}
 }

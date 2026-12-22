@@ -5,10 +5,10 @@ Private, encrypted file sharing between friends. No account, no website, no clou
 ## Getting started
 
 1. You and your friend both open `Courier.exe`.
-2. Copy your **invite code** and send it to them (text, Discord, anything).
-3. They paste it under **Got an invite code?** and click **Connect**. You both show up on each other's lists.
+2. Your invite code is **four words**, like `guitar-tiger-river-moon`. Say them out loud, or click **Copy message** for a ready-to-text message with the download link and the code.
+3. They type the words under **Got an invite code?** and click **Connect**. You both show up on each other's lists.
 
-That's it. Drag files or folders onto their name, or press **🎸 Record a clip**. Each invite code works **once**; after it's used, a fresh one appears for the next person.
+That's it. Drag files or folders onto their name, or press **🎸 Record a clip**. Keep Courier open until they've connected. Each code works **once**; after it's used, a fresh one appears for the next person. (There's also a long code that works on a local network without the internet.)
 
 Received files go to `Courier Received\<friend's name>\`. Both of you need Courier open to transfer.
 
@@ -67,7 +67,7 @@ When your friend shares a folder with you, their card lights up with **"Choose w
 | Identity | Each install creates an Ed25519 keypair (`%AppData%\Courier\identity.key`). That key is your identity. |
 | End-to-end encryption | Friend-to-friend sessions use **TLS 1.3 with both keys pinned**, whichever way they're connected. If you use a relay, it only passes along encrypted bytes and can't read or change files. |
 | Finding each other | Courier uses free public services to swap addresses, described below. They never see files, messages, names or keys. |
-| Pairing | The invite code holds your public key and a **single-use secret**. Your app adds whoever presents that secret, once, and then replaces it. Treat a code you haven't used yet like a password. |
+| Pairing | The four words unlock a sealed copy of your invite, which holds your public key and a **single-use secret**. Your app adds whoever presents that secret, once, and then replaces it. Treat a code you haven't used yet like a password. |
 | Strangers | A device that isn't on your friends list can only attempt pairing. Any file request from it is refused before anything touches your disk. |
 | Impostors | If anything answers in your friend's place, its key won't match and Courier refuses to send. The relay's key is pinned too. |
 | Relay abuse | The relay needs a secret token, which is included in your invite codes. Without it, the relay drops the connection. |
@@ -118,6 +118,7 @@ Every merge to `main` builds Windows, macOS and Linux binaries and publishes a G
 main.go       startup
 identity.go   keys, certificates, invite codes
 node.go       friend-to-friend protocol: pairing, send, receive, routing
+code.go       four-word invite codes
 signal.go     finding friends: sealed notes on public message boards
 p2p.go        direct connections through home routers (STUN, hole punching, QUIC)
 outbox.go     recorded clips: saving, queueing, playback

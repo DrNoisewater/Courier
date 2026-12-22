@@ -45,6 +45,7 @@ async function refresh() {
   $("myName").textContent = s.me.name;
   $("myFp").textContent = s.me.fingerprint;
   if ($("invite").value !== s.me.invite) $("invite").value = s.me.invite;
+  $("code").textContent = s.me.code;
   renderNet(s.me.net, s.me.relay);
   renderRelay(s.me.relay);
   $("detected").textContent = s.me.detected;
@@ -545,31 +546,46 @@ $("notifyBtn").onclick = async () => {
 };
 
 // ---------- buttons ----------
-$("copyInvite").onclick = async () => {
-  const t = $("invite");
-  try { await navigator.clipboard.writeText(t.value); } catch { t.select(); document.execCommand("copy"); }
-  $("copyInvite").textContent = "Copied ✓";
-  setTimeout(() => ($("copyInvite").textContent = "Copy invite code"), 1500);
-};
+const DOWNLOAD = "https://github.com/DrNoisewater/Courier/releases/latest/download/Courier-windows-x64.exe";
+async function copyText(btn, text) {
+  try { await navigator.clipboard.writeText(text); }
+  catch { const t = el("textarea", "", text); document.body.append(t); t.select(); document.execCommand("copy"); t.remove(); }
+  const label = btn.textContent;
+  btn.textContent = "Copied ✓"; btn.disabled = true;
+  setTimeout(() => { btn.textContent = label; btn.disabled = false; }, 1500);
+}
+$("copyMsg").onclick = (e) => copyText(e.target, `Let's send each other files with Courier. No sign-up.
+
+1. Get it (Windows): ${DOWNLOAD}
+2. Open it and type this under "Got an invite code?":
+
+${S.me.code}`);
+$("copyCode").onclick = (e) => copyText(e.target, S.me.code);
+$("copyInvite").onclick = (e) => copyText(e.target, S.me.invite);
+$("friendInvite").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); $("addFriend").click(); } };
 $("newInvite").onclick = async () => {
   if (!confirm("Make a new invite code? The current one will stop working.")) return;
   await api("POST", "/api/invite/new"); refresh();
 };
 $("addFriend").onclick = async () => {
-  const msg = $("addMsg");
+  const msg = $("addMsg"), btn = $("addFriend");
+  if (btn.disabled || !$("friendInvite").value.trim()) return;
+  btn.disabled = true;
+  msg.textContent = "Looking for your friend…";
   try {
     const r = await api("POST", "/api/friends", { invite: $("friendInvite").value, name: $("friendName").value });
     msg.textContent = `Connecting… Optional safety check: their code is ${r.fingerprint} — it should match the code at the top of their Courier.`;
     $("friendInvite").value = ""; $("friendName").value = "";
     refresh();
   } catch (e) { msg.textContent = "⚠ " + e.message; }
+  btn.disabled = false;
 };
 $("saveRelay").onclick = async () => {
   try { await api("POST", "/api/relay", { code: $("relayCode").value }); $("relayMsg").textContent = "Saved. Connecting…"; $("relayCode").value = ""; refresh(); }
   catch (e) { $("relayMsg").textContent = "⚠ " + e.message; }
 };
 $("clearRelay").onclick = async () => {
-  if (!confirm("Remove the relay? Friends outside your network won't be able to reach you.")) return;
+  if (!confirm("Remove the relay? Courier will only connect directly.")) return;
   await api("POST", "/api/relay", { code: "" }); refresh();
 };
 $("saveSettings").onclick = async () => {

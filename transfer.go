@@ -367,6 +367,7 @@ func (n *Node) OfferFile(key, name, id string, size int64) (token string, offset
 	if id != "" && !transferID.MatchString(id) {
 		return fail(remoteError{"bad transfer id"})
 	}
+	n.wake(f.Key)
 	pc, rp, err := n.request(f, header{Type: "file", Name: rel, Size: size, ID: id})
 	if err != nil {
 		return fail(err)
@@ -467,6 +468,7 @@ func (n *Node) SendFileID(key, name, id string, size int64, r io.Reader) (string
 }
 
 func (n *Node) SendText(key, text string) error {
+	n.wake(key)
 	f, ok := n.store.FriendByKey(key)
 	if !ok {
 		return remoteError{"unknown friend"}

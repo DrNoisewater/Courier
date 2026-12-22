@@ -74,3 +74,32 @@ details summary { cursor: pointer; color: var(--muted); font-size: 12px; margin:
 .warnbtn { background: #f5b14c; color: #1b1b1b; }
 .row input { margin: 4px 0; }
 .sync { color: #b48cff; }
+
+.net { font-size: 12px; }
+.record { width: 100%; margin-top: 10px; padding: 10px; font-size: 15px; }
+.outbox, .clips { list-style: none; margin: 0; padding: 0; }
+.outbox li, .clip-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; font-size: 13px; }
+.outbox .n, .clips .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outbox .s, .clips .s { color: var(--muted); font-size: 12px; }
+.clips { max-height: 420px; overflow: auto; }
+.clips li { border-bottom: 1px solid var(--line); }
+.clips audio, .clips video, #rec audio, #rec video { width: 100%; max-height: 46vh; margin: 4px 0 8px; border-radius: 8px; }
+#rec { width: min(560px, 94vw); background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 18px; }
+#rec::backdrop { background: rgba(0, 0, 0, .6); }
+.rec-head { display: flex; justify-content: space-between; align-items: center; }
+.tabs { margin: 10px 0; }
+.tabs .on { border-color: var(--accent); color: var(--text); }
+#rec select { width: 100%; margin: 4px 0; padding: 8px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; }
+.level { height: 12px; border-radius: 6px; margin-top: 8px; }
+.level .fill { background: var(--ok); transition: width .06s; }
+.level .fill.hot { background: var(--bad); }
+.rec-go { display: flex; align-items: center; justify-content: center; gap: 18px; margin: 14px 0; }
+#recGo { font-size: 17px; padding: 12px 30px; }
+#recGo.stop { background: var(--bad); }
+#recTime { font: 26px ui-monospace, Consolas, monospace; min-width: 90px; }
+#recWave { width: 100%; height: 90px; display: block; }
+#recTrim .row { justify-content: space-between; }
+#recTrim .row label { flex: 1; }
+#rec input[type=range] { width: 100%; padding: 0; }
+#recNote:empty { display: none; }
+button:disabled { opacity: .5; cursor: default; }

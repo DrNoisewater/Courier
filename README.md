@@ -1,35 +1,29 @@
 # Courier
 
-Private, encrypted file sharing between friends. There's no cloud and no account. Files travel from one PC to the other, through a small relay you run on your own server.
+Private, encrypted file sharing between friends. No account, no website, no cloud storage: files go straight from one PC to the other.
 
-**For the person you're sending to:** they open `Courier.exe`, paste the invite code you sent them, and you're connected. They don't install anything else, change router settings, or create an account.
+## Getting started
 
-## One-time setup (only you, the host)
+1. You and your friend both open `Courier.exe`.
+2. Copy your **invite code** and send it to them (text, Discord, anything).
+3. They paste it under **Got an invite code?** and click **Connect**. You both show up on each other's lists.
 
-### 1. Start the relay on your homelab
-
-Deploy `docker-compose.yml` as a Portainer stack, or run `docker compose up -d --build`. First, edit the two addresses in it:
-
-- `COURIER_RELAY_PUBLIC`: the address the internet uses to reach your home. Use a DDNS name if you can (Netgear: *Advanced → Advanced Setup → Dynamic DNS* gives you `yourname.mynetgear.com`), because home IPs change.
-- `COURIER_RELAY_LAN`: your server's LAN IP, used while you're at home.
-
-### 2. Forward one port on your router
-
-TCP **47800** → your server's LAN IP. This is the only port you open. The relay rejects anything that doesn't have your relay token.
-
-### 3. Give your own Courier the relay code
-
-Open the container's logs. They show a line starting with `courier-relay1-…`. In Courier, go to **Relay → Change relay**, paste it, and click **Use this relay**. You should see "✓ Connected to relay".
-
-## Every time you add someone
-
-1. Send them `Courier.exe`, and copy your **invite code** to them (Discord, text, anything).
-2. They open Courier, paste the code under **Got an invite code?**, and click **Connect**.
-3. You both appear on each other's lists. Drag files or folders onto their name to send.
-
-Each invite code works **once**. After it's used, a fresh code appears for the next person.
+That's it. Drag files or folders onto their name, or press **🎸 Record a clip**. Each invite code works **once**; after it's used, a fresh one appears for the next person.
 
 Received files go to `Courier Received\<friend's name>\`. Both of you need Courier open to transfer.
+
+## Recording clips
+
+Press **Record a clip** on a friend's card to record sound or video and send it, without leaving Courier.
+
+- **Made for instruments.** Browsers normally "clean up" a microphone for voice calls, which ruins a guitar. Courier turns all of that off.
+- **Full quality.** Sound is saved as 24-bit WAV, ready to drop into a DAW. Video is MP4 where the browser supports it, otherwise WebM.
+- **Pick your input**: microphone or audio interface. A level bar warns you before you're too loud. If a guitar only comes in on one side, sound recordings are saved so they play in the middle.
+- **Trims itself.** Courier suggests cutting the silence before the first note and after the last one rings out. Drag the sliders to change it, listen back, then send.
+- **Friend offline? Send anyway.** The clip is saved in `Courier Received\My recordings\` and goes out by itself when they're online, even if you closed the page or restarted your PC in between.
+- **Plays in Courier.** Clips you send and receive are listed under **Clips** with a Play button.
+
+Sound recordings stop at 20 minutes, video at 30.
 
 ## Shared folders (two-way sync)
 
@@ -71,7 +65,8 @@ When your friend shares a folder with you, their card lights up with **"Choose w
 | What | How |
 |---|---|
 | Identity | Each install creates an Ed25519 keypair (`%AppData%\Courier\identity.key`). That key is your identity. |
-| End-to-end encryption | Friend-to-friend sessions use **TLS 1.3 with both keys pinned**. Through the relay, that session runs *inside* the relay connection, so the relay only passes along encrypted bytes. It can't read or change files, even though you own it. |
+| End-to-end encryption | Friend-to-friend sessions use **TLS 1.3 with both keys pinned**, whichever way they're connected. If you use a relay, it only passes along encrypted bytes and can't read or change files. |
+| Finding each other | Courier uses free public services to swap addresses, described below. They never see files, messages, names or keys. |
 | Pairing | The invite code holds your public key and a **single-use secret**. Your app adds whoever presents that secret, once, and then replaces it. Treat a code you haven't used yet like a password. |
 | Strangers | A device that isn't on your friends list can only attempt pairing. Any file request from it is refused before anything touches your disk. |
 | Impostors | If anything answers in your friend's place, its key won't match and Courier refuses to send. The relay's key is pinned too. |
@@ -82,13 +77,33 @@ When your friend shares a folder with you, their card lights up with **"Choose w
 
 **Optional check:** the code next to a friend's name should match the code at the top of their Courier window.
 
+## How two PCs find each other
+
+Home routers block uninvited connections, so two PCs need a little help to meet. Courier tries, in order:
+
+1. **Same network or Tailscale**: a direct connection.
+2. **Over the internet.** Each Courier asks a public STUN server (Google, Cloudflare, Nextcloud) for its own public address, then swaps addresses with the friend through public MQTT "message boards" (EMQX, HiveMQ, Mosquitto). Both then connect to each other at the same moment, which routers allow. From there everything flows directly between the two PCs.
+3. **Your own relay**, if you set one up.
+
+The public services need no account. They see your IP address and a random-looking mailbox name. The addresses themselves are sealed with a key only you and your friend have. They're free services with no guarantees, so Courier uses three of each and needs only one that you both can reach. To stay off them entirely, set `"lanOnly": true` in `%AppData%\Courier\config.json`. You can also list your own with `boards` and `stunServers`.
+
+**When it doesn't work:** some networks (phone hotspots, some offices and a few internet providers) use strict routers. If one of you is behind one, the direct connection may fail and Courier says so. The fix is a relay.
+
+## Optional: run a relay
+
+Only needed if a strict router gets in the way. It runs on an always-on machine at one friend's home.
+
+1. Edit the two addresses in `docker-compose.yml` and deploy it (Portainer stack, or `docker compose up -d --build`). `COURIER_RELAY_PUBLIC` is the address the internet uses to reach your home, ideally a DDNS name. `COURIER_RELAY_LAN` is the server's LAN IP.
+2. Forward TCP **47800** on your router to that server. The relay rejects anything without your relay token.
+3. Copy the `courier-relay1-…` line from the container's log into **Settings → Advanced: relay**. Friends who use your invite codes from then on get it automatically.
+
 ## Speed
 
-Courier tries a **direct** connection first (same Wi-Fi or Tailscale) and falls back to the relay. Through the relay, speed is limited by your home **upload** speed, because data goes in and out of your connection. A 20 GB file takes about 30 minutes at 100 Mbps upload and about 2 hours at 20 Mbps.
+A direct connection runs at the sender's **upload** speed: a 20 GB file takes about 30 minutes at 100 Mbps and about 2 hours at 20 Mbps. Through a relay, the relay's upload speed counts too.
 
 ## Building
 
-Requires Go 1.24 or newer. There are no third-party dependencies.
+Requires Go 1.26 or newer. The one dependency is [quic-go](https://github.com/quic-go/quic-go), for connections over the internet.
 
 ```sh
 go test ./...
@@ -103,19 +118,24 @@ Every merge to `main` builds Windows, macOS and Linux binaries and publishes a G
 main.go       startup
 identity.go   keys, certificates, invite codes
 node.go       friend-to-friend protocol: pairing, send, receive, routing
-relay.go      relay server and client
+signal.go     finding friends: sealed notes on public message boards
+p2p.go        direct connections through home routers (STUN, hole punching, QUIC)
+outbox.go     recorded clips: saving, queueing, playback
+relay.go      relay server and client (optional)
 transfer.go   resumable chunked transfers, connection pool, messages
 sync.go       shared folder sync engine
 tray_windows.go  tray icon, notifications, folder picker, start with Windows
 paths.go      safe file name handling
 config.go     settings file
 web.go        local control panel API
-ui/           control panel (embedded in the exe)
+ui/           control panel and clip recorder (embedded in the exe)
 Dockerfile, docker-compose.yml   relay for your homelab
 ```
 
 ## Ideas for next versions
 
+- Open a port on the router automatically (UPnP), so one strict router stops being a problem
+- Phones: record or pick a video on your phone and send it through Courier
 - Edit the ignore list from the UI. It's already stored per share in `config.json`.
 - A "restore from trash" button
 - Optional "ask before accepting" for big files

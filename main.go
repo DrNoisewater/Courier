@@ -71,6 +71,19 @@ func main() {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	if !cfg.LANOnly {
+		boards, stun := cfg.Boards, cfg.StunServers
+		if len(boards) == 0 {
+			boards = defaultBoards
+		}
+		if len(stun) == 0 {
+			stun = defaultStun
+		}
+		if err := node.startP2P(ctx, cfg.Port, boards, stun); err != nil {
+			log.Printf("internet connections unavailable: %v", err)
+		}
+	}
+	go node.outboxLoop(ctx.Done())
 	go node.pingLoop(ctx)
 	go node.relayLoop(ctx.Done())
 	go node.keepAwakeLoop(ctx.Done())

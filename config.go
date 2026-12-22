@@ -25,6 +25,12 @@ type Config struct {
 	Relay      *RelayInfo `json:"relay,omitempty"`
 	PairSecret string     `json:"pairSecret"` // one-time secret inside your invite code
 	Friends    []Friend   `json:"friends"`
+
+	// Advanced, config file only: stay off the public services that help
+	// friends find each other (see signal.go), or use different ones.
+	LANOnly     bool     `json:"lanOnly,omitempty"`
+	Boards      []string `json:"boards,omitempty"`
+	StunServers []string `json:"stunServers,omitempty"`
 }
 
 // Store is the config file, safe for concurrent use.

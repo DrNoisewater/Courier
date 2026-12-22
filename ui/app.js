@@ -45,7 +45,7 @@ async function refresh() {
   $("myName").textContent = s.me.name;
   $("myFp").textContent = s.me.fingerprint;
   if ($("invite").value !== s.me.invite) $("invite").value = s.me.invite;
-  $("noRelayWarn").classList.toggle("hidden", !!s.me.relay);
+  renderNet(s.me.net, s.me.relay);
   renderRelay(s.me.relay);
   $("detected").textContent = s.me.detected;
   $("port").textContent = s.me.port;
@@ -65,12 +65,19 @@ async function refresh() {
   if (!s.me.tray) notifyNew(s.events, s.messages);
 }
 
+function renderNet(net, relay) {
+  const viaRelay = relay && relay.connected;
+  const [text, cls, tip] = net === "ready" || viaRelay ? ["Ready to connect", "ok-text", "Friends with your invite code can reach you from anywhere."]
+    : net === "strict" ? ["Strict router", "warn", "Your router makes direct connections difficult. Some friends may not be able to connect without a relay (Settings → Advanced)."]
+    : net === "connecting" ? ["Getting online…", "warn", "Looking for an internet connection."]
+    : ["Local network only", "warn", "Friends can only reach you on the same network or over Tailscale."];
+  $("net").textContent = "● " + text; $("net").className = "net " + cls; $("net").title = tip;
+}
+
 function renderRelay(r) {
   const st = $("relayStatus");
   if (!r) {
-    st.textContent = "Not set up. Paste a relay code below, or connect using an invite from someone who has one.";
-    st.className = "hint";
-    $("relayDetails").open = true;
+    st.textContent = "";
   } else if (r.connected) {
     st.textContent = "✓ Connected to relay (" + r.addrs[0] + "). Friends can reach you from anywhere.";
     st.className = "hint ok-text";
@@ -101,9 +108,31 @@ function renderFriends(friends) {
     const dot = card.querySelector(".dot");
     dot.classList.toggle("on", f.online && !f.pending);
     dot.title = f.online ? "Online" : "Offline — Courier isn't running on their side";
-    card.querySelector(".fvia").textContent = f.pending ? "connecting…" : f.online ? (f.via === "relay" ? "online via relay" : f.via === "direct" ? "online · direct" : "online") : "offline";
+    card.querySelector(".fvia").textContent = f.pending ? "connecting…" : f.online ? (f.via === "relay" ? "online via relay" : f.via === "direct" || f.via === "internet" ? "online · direct" : "online") : "offline";
+    card.querySelector(".record").disabled = f.pending;
     renderShare(card, f);
+    renderOutbox(card, f);
   }
+}
+
+// Recorded clips on their way to this friend.
+function renderOutbox(card, f) {
+  const items = (S.outbox || []).filter((o) => o.key === f.key);
+  card.querySelector(".outbox").replaceChildren(...items.map((o) => {
+    const li = el("li"), act = (label, path) => {
+      const b = el("button", "ghost small", label);
+      b.onclick = async () => { await api("POST", `/api/outbox/${path}?id=${o.id}`).catch((e) => alert(e.message)); refresh(); };
+      return b;
+    };
+    const state = o.error ? "couldn't send: " + o.error
+      : o.sending && f.online && !o.sent ? "connecting…"
+      : o.sending && f.online ? `sending ${o.size ? Math.floor((o.sent / o.size) * 100) : 0}%`
+      : f.online ? "waiting to send" : `sends when ${f.name} is online`;
+    li.append(el("span", "n", o.name), el("span", o.error ? "s bad-text" : "s", state));
+    if (o.error) li.append(act("Try again", "retry"));
+    li.append(act("Don't send", "remove"));
+    return li;
+  }));
 }
 
 function renderShare(card, f) {
@@ -153,6 +182,8 @@ function buildFriend(f) {
     await api("POST", "/api/friends/remove?key=" + encodeURIComponent(f.key));
     refresh();
   };
+
+  card.querySelector(".record").onclick = () => openRecorder(cur());
 
   // files & folders
   const drop = card.querySelector(".drop");
@@ -389,12 +420,42 @@ function paintProgress(key) {
   pt.textContent = text; pt.title = text;
 }
 
+// ---------- clips ----------
+const mediaURL = (c) => "/api/media?path=" + encodeURIComponent(c.path);
+let clipSig = "";
+async function loadClips() {
+  const list = await api("GET", "/api/clips").catch(() => null);
+  if (!list) return;
+  const sig = JSON.stringify(list.map((c) => [c.path, c.size]));
+  if (sig === clipSig) return;
+  clipSig = sig;
+  $("clipsCard").classList.toggle("hidden", !list.length);
+  const ul = $("clips"), old = new Map([...ul.children].map((li) => [li.dataset.key, li]));
+  ul.replaceChildren(...list.map((c) => {
+    const key = c.path + c.size;
+    if (old.has(key)) return old.get(key); // don't interrupt one that's playing
+    const li = el("li"), row = el("div", "clip-row"), b = el("button", "small", "▶ Play");
+    li.dataset.key = key;
+    row.append(b, el("span", "n", c.name.split("/").pop()), el("span", "s", `${c.from ? "from " + c.from : "you"} · ${new Date(c.time).toLocaleDateString([], { month: "short", day: "numeric" })} ${hhmm(c.time)} · ${fmtSize(c.size)}`));
+    row.querySelector(".n").title = c.name;
+    b.onclick = () => {
+      const p = el(c.video ? "video" : "audio");
+      p.controls = p.autoplay = true; p.src = mediaURL(c);
+      p.onerror = () => p.replaceWith(el("div", "hint", "This browser can't play this file. Use Open received folder to play it in another app."));
+      li.append(p); b.disabled = true;
+    };
+    li.append(row);
+    return li;
+  }));
+}
+
 // ---------- activity ----------
 let eventSig = "";
 function renderEvents(events) {
   const sig = events.length + ":" + (events[0] ? events[0].time : "");
   if (sig === eventSig) return;
   eventSig = sig;
+  loadClips();
   const ul = $("events");
   ul.replaceChildren();
   $("noEvents").classList.toggle("hidden", events.length > 0);

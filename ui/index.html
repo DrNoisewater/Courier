@@ -14,6 +14,7 @@
     <span id="myName"></span>
     <code id="myFp" title="Your fingerprint — your friend should see the same code next to your name"></code>
   </div>
+  <div id="net" class="net"></div>
   <div class="hdr-actions">
     <button id="notifyBtn" class="ghost hidden">🔔 Turn on notifications</button>
     <button id="openFolder" class="ghost">Open received folder</button>
@@ -30,9 +31,14 @@
       </div>
       <div id="friends"></div>
       <div id="noFriends" class="empty hidden">
-        No friends yet. Swap invite codes below — you both have to add each other.
+        No friends yet. Send someone your invite code, or paste the one they sent you. Only one of you needs to do it.
       </div>
       <label class="check"><input type="checkbox" id="skipJunk" checked> When sending folders, skip <code>.git</code>, <code>node_modules</code>, <code>__pycache__</code>, <code>.venv</code>, <code>.vs</code></label>
+    </div>
+
+    <div class="card hidden" id="clipsCard">
+      <h2>Clips</h2>
+      <ul id="clips" class="clips"></ul>
     </div>
 
     <div class="card">
@@ -58,7 +64,6 @@
         <button id="newInvite" class="ghost small">New code</button>
       </div>
       <p class="hint">Each code works <b>once</b>, for one person. A new one appears after it's used.</p>
-      <p id="noRelayWarn" class="hint warn hidden">⚠ No relay set up — this code only works on your home network or over Tailscale.</p>
     </div>
 
     <div class="card">
@@ -70,11 +75,12 @@
     </div>
 
     <div class="card">
-      <h2>Relay</h2>
-      <p id="relayStatus" class="hint"></p>
+      <h2>Settings</h2>
+      <label>Your name<input id="setName"></label>
       <details id="relayDetails">
-        <summary>Change relay</summary>
-        <p class="hint">Paste the relay code from your homelab relay's log. People who use your invite code get this relay automatically.</p>
+        <summary>Advanced: relay</summary>
+        <p class="hint">You don't normally need this. It's a fallback for when a router blocks direct connections, and needs a server at home. Paste the relay code from its log. People who use your invite code get the relay automatically.</p>
+        <p id="relayStatus" class="hint"></p>
         <textarea id="relayCode" rows="3" placeholder="courier-relay1-…"></textarea>
         <div class="row">
           <button id="saveRelay" class="small">Use this relay</button>
@@ -82,16 +88,11 @@
         </div>
         <p id="relayMsg" class="hint"></p>
       </details>
-    </div>
-
-    <div class="card">
-      <h2>Settings</h2>
-      <label>Your name<input id="setName"></label>
       <details>
-        <summary>Direct address (advanced)</summary>
+        <summary>Advanced: direct address</summary>
         <label>Address for direct connections
           <input id="setAdvertise" placeholder="auto">
-          <span class="hint">Blank = auto (<code id="detected"></code>). Courier tries this first and falls back to the relay. Port <code id="port"></code>.</span>
+          <span class="hint">Blank = auto (<code id="detected"></code>). Courier tries this first, then connects over the internet. Port <code id="port"></code>.</span>
         </label>
       </details>
       <label>Save received files to
@@ -114,6 +115,8 @@
       </div>
       <button class="ghost small danger remove">Remove</button>
     </div>
+    <button class="record">🎸 Record a clip</button>
+    <ul class="outbox"></ul>
     <div class="drop">
       <div>Drop files or folders here to send</div>
       <div class="drop-actions">
@@ -146,6 +149,36 @@
   </div>
 </template>
 
+<dialog id="rec">
+  <div class="rec-head">
+    <h2>Record a clip for <span id="recTo"></span></h2>
+    <button id="recClose" class="ghost small" aria-label="Close">✕</button>
+  </div>
+  <div id="recLive">
+    <div class="row tabs"><button id="recAudio" class="ghost small">🎙 Sound only</button><button id="recVideo" class="ghost small">🎥 Video</button></div>
+    <video id="recPreview" class="hidden" autoplay muted playsinline></video>
+    <label>Microphone or audio interface<select id="recMic"></select></label>
+    <label id="recCamRow" class="hidden">Camera<select id="recCam"></select></label>
+    <div class="bar level"><div class="fill" id="recLevel"></div></div>
+    <p id="recMsg" class="hint" role="status"></p>
+    <div class="rec-go"><button id="recGo">● Record</button><span id="recTime">0:00</span></div>
+    <label class="check"><input type="checkbox" id="recCount" checked> Count down 3 seconds first</label>
+  </div>
+  <div id="recReview" class="hidden">
+    <audio id="recPlay" controls></audio>
+    <video id="recPlayVideo" class="hidden" controls playsinline></video>
+    <div id="recTrim">
+      <canvas id="recWave" width="900" height="90"></canvas>
+      <div class="row"><label>Start<input type="range" id="recStart" min="0" value="0"></label><label>End<input type="range" id="recEnd" min="0" value="0"></label></div>
+      <div class="row"><label class="check"><input type="checkbox" id="recBoost"> Make it louder</label><span id="recLen" class="hint"></span></div>
+    </div>
+    <p id="recNote" class="hint warn" role="status"></p>
+    <label>Name<input id="recName" maxlength="80"></label>
+    <div class="row"><button id="recSend">Send</button><button id="recAgain" class="ghost">Record again</button></div>
+  </div>
+</dialog>
+
 <script src="/app.js"></script>
+<script src="/recorder.js"></script>
 </body>
 </html>

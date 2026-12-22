@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -51,7 +52,7 @@ type Status struct {
 	Online     bool      `json:"online"`
 	LastSeen   time.Time `json:"lastSeen"`
 	RemoteName string    `json:"remoteName,omitempty"`
-	Via        string    `json:"via,omitempty"` // "direct" or "relay"
+	Via        string    `json:"via,omitempty"` // "direct", "internet" or "relay"
 }
 
 type Event struct {
@@ -77,6 +78,8 @@ type Node struct {
 	relayErr string
 
 	relayKick chan struct{}
+	p2p       *p2p // nil: only direct addresses and the relay
+	outbox    *outbox
 
 	outgoing map[string]*outgoing // offered transfers waiting for their data
 	pool     map[string][]*peerConn
@@ -93,7 +96,7 @@ type Node struct {
 
 func NewNode(id *Identity, store *Store) *Node {
 	return &Node{id: id, store: store, status: map[string]Status{}, route: map[string]string{}, relayKick: make(chan struct{}, 1), outgoing: map[string]*outgoing{},
-		pool: map[string][]*peerConn{}, shares: map[string]*shareState{}, syncStat: map[string]*SyncStatus{}, syncKick: make(chan string, 32)}
+		pool: map[string][]*peerConn{}, shares: map[string]*shareState{}, syncStat: map[string]*SyncStatus{}, syncKick: make(chan string, 32), outbox: &outbox{kick: make(chan struct{}, 1)}}
 }
 
 // MyAddr is the direct address advertised in invite codes.
@@ -168,7 +171,20 @@ func (n *Node) Listen(addr string) error {
 }
 
 func (n *Node) Addr() string { return n.ln.Addr().String() }
-func (n *Node) Close() error { return n.ln.Close() }
+func (n *Node) Close() error {
+	if n.p2p != nil {
+		n.p2p.close()
+	}
+	return n.ln.Close()
+}
+
+// wake makes the next attempt to reach a friend happen now rather than
+// waiting out the pause after a failed one. For things a person asked for.
+func (n *Node) wake(key string) {
+	if n.p2p != nil {
+		n.p2p.wake(key)
+	}
+}
 
 // idleConn refreshes the deadline on every read/write, so a transfer can
 // take as long as it needs but a stalled peer is dropped after ioTimeout.
@@ -266,9 +282,10 @@ func (f flushWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// dial reaches a friend directly if possible (same network / Tailscale /
-// port-forward), otherwise through the relay. Either way the session is
-// end-to-end TLS pinned to the friend's key.
+// dial reaches a friend by the first route that works: their address (same
+// network, Tailscale, port-forward), straight through both routers (p2p.go),
+// or the optional relay. Whichever it is, the session is end-to-end TLS
+// pinned to the friend's key.
 func (n *Node) dial(f Friend, timeout time.Duration) (*tls.Conn, error) {
 	relay := n.store.Get().Relay
 	type route struct {
@@ -278,7 +295,7 @@ func (n *Node) dial(f Friend, timeout time.Duration) (*tls.Conn, error) {
 	var routes []route
 	if f.Addr != "" {
 		t := timeout
-		if relay != nil && t > 2*time.Second {
+		if (relay != nil || n.p2p != nil) && t > 2*time.Second {
 			t = 2 * time.Second
 		}
 		routes = append(routes, route{"direct", func() (*tls.Conn, error) {
@@ -290,6 +307,9 @@ func (n *Node) dial(f Friend, timeout time.Duration) (*tls.Conn, error) {
 			return c, nil
 		}})
 	}
+	if n.p2p != nil {
+		routes = append(routes, route{"internet", func() (*tls.Conn, error) { return n.p2p.dial(f) }})
+	}
 	if relay != nil {
 		r := *relay
 		routes = append(routes, route{"relay", func() (*tls.Conn, error) { return n.dialRelay(f, r, timeout) }})
@@ -297,10 +317,16 @@ func (n *Node) dial(f Friend, timeout time.Duration) (*tls.Conn, error) {
 	n.mu.Lock()
 	last := n.route[f.Key]
 	n.mu.Unlock()
-	if len(routes) == 2 && routes[1].name == last {
-		routes[0], routes[1] = routes[1], routes[0]
-	}
-	var lastErr error = fmt.Errorf("no way to reach %s (no address and no relay set up)", f.Name)
+	slices.SortStableFunc(routes, func(a, b route) int { // what worked last time goes first
+		switch last {
+		case a.name:
+			return -1
+		case b.name:
+			return 1
+		}
+		return 0
+	})
+	errs := map[string]error{}
 	for _, rt := range routes {
 		c, err := rt.try()
 		if err == nil {
@@ -312,12 +338,15 @@ func (n *Node) dial(f Friend, timeout time.Duration) (*tls.Conn, error) {
 			n.mu.Unlock()
 			return c, nil
 		}
-		if rt.name == "relay" || lastErr == nil || len(routes) == 1 {
-			lastErr = err
-		}
+		errs[rt.name] = err
 	}
 	n.setStatus(f.Key, false, "")
-	return nil, lastErr
+	for _, name := range []string{"relay", "internet", "direct"} { // most telling first
+		if errs[name] != nil {
+			return nil, errs[name]
+		}
+	}
+	return nil, fmt.Errorf("no way to reach %s (no address and no relay set up)", f.Name)
 }
 
 // Pair sends our identity to a friend whose invite we pasted, so they add
@@ -441,6 +470,9 @@ func (n *Node) setStatus(key string, online bool, name string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	s := n.status[key]
+	if online && !s.Online {
+		n.outbox.friendOnline(key)
+	}
 	s.Online = online
 	if online {
 		s.LastSeen = time.Now()

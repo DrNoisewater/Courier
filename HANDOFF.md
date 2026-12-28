@@ -1,5 +1,11 @@
 # Status notes
 
+## v0.7.1: updates that say what they're waiting for
+- **Why:** the owner's phone said "installs when your transfers finish" with nothing transferring, then asked for the needed tap in one notification that went unseen.
+- The updater always waits for 30 quiet seconds; the page now blames transfers only when some are running (`busy` in the update state) and offers "Update now" during the wait.
+- Phone: when an update is ready and waiting for a person or for Courier to leave the screen (`installing` without `asked`), the home screen shows it with an "Update now" button.
+- **Not checked:** a real phone.
+
 ## v0.7.0: new look, history, receive progress, names and icons
 - **Goal:** nothing smushed, phone first (the owner nearly always uses the phone, mostly to reach their own PC and server), and both sides can see what's moving.
 - **Decisions**

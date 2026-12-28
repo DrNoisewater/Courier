@@ -555,25 +555,29 @@ function reloadForUpdate(u) {
 
 function renderUpdate(u) {
   show($("updateBox"), !!u); // an older Courier has no updater
-  for (const b of document.querySelectorAll(".badge.upd")) show(b, !!u && u.status === "available");
+  // A phone may need a tap before it installs anything, and its notification is easy to miss.
+  const ready = ANDROID && !!u && u.status === "installing" && !u.asked;
+  for (const b of document.querySelectorAll(".badge.upd")) show(b, ready || (!!u && u.status === "available"));
+  show($("updReady"), ready);
   if (!u) return;
   const v = (s) => String(s || "").replace(/^v/, "");
   const now = v(u.version), next = v(u.latest), newer = next && next !== now;
   const dev = u.status === "dev";
+  if (ready) setText($("updReady").firstElementChild, `Courier ${next} is ready`);
   setText($("updateText"), {
     dev: "Test build. Doesn't update itself.",
     current: `Version ${now}, up to date`,
     checking: `Version ${now}, checking…`,
     available: `Version ${next} is available`,
     downloading: `Downloading ${next}…`,
-    waiting: `${next} installs when your transfers finish`,
-    installing: `Installing ${next}…` + (ANDROID ? " Your phone may ask you to confirm." : ""),
+    waiting: u.busy ? `${next} is ready. It installs when your transfers finish.` : `${next} is ready. It installs in a moment.`,
+    installing: ready ? `${next} is ready to install` : `Installing ${next}…` + (ANDROID ? " Your phone may ask you to confirm." : ""),
     failed: (newer ? `Couldn't update to ${next}` : "Couldn't check for updates") + (u.error ? `: ${u.error}` : ""),
   }[u.status] || `Version ${now}`);
   $("updateText").classList.toggle("bad", u.status === "failed");
   show($("updateAutoRow"), !dev);
   if (!updateBusy) $("updateAuto").checked = u.auto;
-  const install = u.status === "available" || (ANDROID && u.status === "installing");
+  const install = u.status === "available" || u.status === "waiting" || (ANDROID && u.status === "installing");
   const btn = $("updateBtn");
   setText(btn, install ? "Update now" : "Check now");
   btn.dataset.action = install ? "install" : "check";
@@ -590,4 +594,5 @@ async function updateRequest(path, body, failed) {
   refresh();
 }
 $("updateAuto").onchange = () => updateRequest("auto", { enabled: $("updateAuto").checked }, "Couldn't change that: ");
+$("updReady").querySelector("button").onclick = () => updateRequest("install", undefined, "Couldn't update: ");
 $("updateBtn").onclick = () => updateRequest($("updateBtn").dataset.action, undefined, "Couldn't update: ");

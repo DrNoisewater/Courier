@@ -129,7 +129,7 @@ func (n *Node) receiveFile(br *bufio.Reader, enc *json.Encoder, friend Friend, h
 
 	if need := h.Size - offset; need > 0 {
 		if free, err := diskFree(dir); err == nil && uint64(need)+spaceMargin > free {
-			fail(remoteError{fmt.Sprintf("not enough disk space on %s's PC (needs %s, has %s free)",
+			fail(remoteError{fmt.Sprintf("not enough disk space on %s's device (needs %s, has %s free)",
 				n.store.Get().Name, humanSize(uint64(need)), humanSize(free))}, true)
 			return
 		}

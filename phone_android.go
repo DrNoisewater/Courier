@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -47,7 +48,14 @@ func startPhone(dataDir, receiveDir, name, zone, addrs string) string {
 			return "error: " + err.Error()
 		}
 	}
-	app, err := startApp(dataDir, ln)
+	app, err := startApp(dataDir, ln, filepath.Join(dataDir, "update", "Courier.apk"), func(v, file string, now bool) error {
+		how := "auto"
+		if now {
+			how = "now"
+		}
+		tell("update\n" + how + "\n" + bare(v) + "\n" + file) // the phone installs it and restarts us
+		return nil
+	})
 	if err != nil {
 		ln.Close()
 		log.Println("fatal:", err)
@@ -115,3 +123,5 @@ func watchSleep(n *Node) {
 }
 
 func preventSleep() { tell("awake") }
+
+func main() {} // a library needs one, but nothing calls it

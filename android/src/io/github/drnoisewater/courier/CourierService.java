@@ -5,6 +5,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.net.ConnectivityManager;
@@ -32,7 +33,8 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Keeps the Go core alive and turns its events into Android notifications. */
 public class CourierService extends Service {
-    private static final String RUNNING = "running", MESSAGES = "messages";
+    private static final String RUNNING = "running";
+    static final String MESSAGES = "messages";
 
     // Set once per process: "http://127.0.0.1:PORT/?t=TOKEN" or "error: <reason>".
     static volatile String result;
@@ -60,6 +62,7 @@ public class CourierService extends Service {
             startForeground(1, n);
         }
         running = true;
+        rememberRunning(this, true);
         WakeReceiver.schedule(this);
         wake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "courier:transfer");
         wake.setReferenceCounted(false);
@@ -88,6 +91,15 @@ public class CourierService extends Service {
         if (anyCallback != null) connectivity.unregisterNetworkCallback(anyCallback);
         worker.getLooper().quitSafely();
         super.onDestroy();
+    }
+
+    /** Whether to come back after an update: true from the first start until Quit. */
+    static boolean wasRunning(Context context) {
+        return context.getSharedPreferences("service", MODE_PRIVATE).getBoolean("running", false);
+    }
+
+    private static void rememberRunning(Context context, boolean running) {
+        context.getSharedPreferences("service", MODE_PRIVATE).edit().putBoolean("running", running).commit();
     }
 
     private void startCore() {
@@ -192,6 +204,10 @@ public class CourierService extends Service {
                     getSystemService(NotificationManager.class).notify(++nextId, n);
                 }
                 case "awake" -> wake.acquire(60_000);
+                case "update" -> {
+                    String[] update = new String(raw, UTF_8).split("\n", 4);
+                    if (update.length == 4) Updater.offer(this, "now".equals(update[1]), update[2], update[3]);
+                }
                 case "quit" -> {
                     main.post(this::quit);
                     return;
@@ -203,6 +219,7 @@ public class CourierService extends Service {
 
     private void quit() {
         running = false;
+        rememberRunning(this, false);
         WakeReceiver.cancel(this);
         MainActivity.close();
         if (wake.isHeld()) wake.release();

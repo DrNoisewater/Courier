@@ -22,6 +22,12 @@ Android 11 or newer. Download `Courier-android.apk` from the [latest release](ht
 - **The permanent "Courier is running" notification** is what lets friends reach you.
 - **Not on the phone:** shared folders, and starting by itself when the phone restarts.
 
+## Updates
+
+Courier checks GitHub for a new version when it starts and every few hours, installs it once nothing is transferring, and restarts by itself. You can turn that off in **Settings**.
+On a PC, a version that won't start is undone. On a phone, the first update asks you to allow Courier to install updates, and Android 11 asks every time.
+Every update is signed, and Courier refuses anything that isn't signed with the project's key. Version 0.5.0 and older have to be updated by hand once.
+
 ## Shared folders (two-way sync)
 
 Every friend card has a **📁 Shared folder** section. Each of you picks a folder **or a whole drive** on your own PC, using Windows' folder picker, and Courier keeps the two mirrored:
@@ -70,6 +76,7 @@ When your friend shares a folder with you, their card lights up with **"Choose w
 | Relay abuse | The relay needs a secret token, which is included in your invite codes. Without it, the relay drops the connection. |
 | Integrity | Every 4 MB chunk is checked with SHA-256 before it's written. A partial file only ever holds verified data, so resuming can't corrupt it. A file that changed since the last attempt starts over instead of mixing versions. |
 | Your disk | Incoming files can only land in `Courier Received\<friend>\`. Existing files are never overwritten, and nothing is opened or run automatically. |
+| Updates | Each new version is **signed**. Courier refuses anything that isn't signed with the project's key. |
 | Control panel | Listens on `127.0.0.1` only and needs a secret cookie. Host-header and custom-header checks stop websites from controlling it. |
 
 **Optional check:** the code next to a friend's name should match the code at the top of their Courier window.
@@ -82,7 +89,7 @@ Home routers block uninvited connections, so two PCs need a little help to meet.
 2. **Over the internet.** Each Courier asks a public STUN server (Google, Cloudflare, Nextcloud) for its own public address, then swaps addresses with the friend through public MQTT "message boards" (EMQX, HiveMQ, Mosquitto). Both then connect to each other at the same moment, which routers allow. From there everything flows directly between the two PCs.
 3. **Your own relay**, if you set one up.
 
-The public services need no account. They see your IP address and a random-looking mailbox name. The addresses themselves are sealed with a key only you and your friend have. They're free services with no guarantees, so Courier uses three of each and needs only one that you both can reach. To stay off them entirely, set `"lanOnly": true` in `%AppData%\Courier\config.json`. You can also list your own with `boards` and `stunServers`.
+The public services need no account. They see your IP address and a random-looking mailbox name. The addresses themselves are sealed with a key only you and your friend have. They're free services with no guarantees, so Courier uses three of each and needs only one that you both can reach. To stay off them entirely, set `"lanOnly": true` in `%AppData%\Courier\config.json`; that turns off automatic updates too. You can also list your own with `boards` and `stunServers`.
 
 **When it doesn't work:** some networks (phone hotspots, some offices and a few internet providers) use strict routers. If one of you is behind one, the direct connection may fail and Courier says so. The fix is a relay.
 
@@ -113,7 +120,8 @@ Every merge to `main` builds Windows, macOS and Linux binaries and publishes a G
 ## Layout
 
 ```
-main.go       startup
+main.go       startup on a PC
+app.go        startup shared by PC and phone
 identity.go   keys, certificates, invite codes
 node.go       friend-to-friend protocol: pairing, send, receive, routing
 code.go       four-word invite codes
@@ -123,6 +131,8 @@ outbox.go     files waiting to be sent
 relay.go      relay server and client (optional)
 transfer.go   resumable chunked transfers, connection pool, messages
 sync.go       shared folder sync engine
+update.go     automatic updates: check, verify, download
+update_pc.go  swapping in the new version, undoing a bad one
 tray_windows.go  tray icon, notifications, folder picker, start with Windows
 paths.go      safe file name handling
 config.go     settings file

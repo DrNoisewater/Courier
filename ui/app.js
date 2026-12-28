@@ -47,6 +47,8 @@ async function refresh() {
   let s;
   try { s = await api("GET", "/api/state"); } catch (e) { return; }
   S = s;
+  if (reloadForUpdate(s.update)) return;
+  renderUpdate(s.update);
   $("myName").textContent = s.me.name;
   $("myFp").textContent = s.me.fingerprint;
   if ($("invite").value !== s.me.invite) $("invite").value = s.me.invite;
@@ -70,6 +72,59 @@ async function refresh() {
   renderEvents(s.events);
   renderMessages(s.messages);
   if (!s.me.tray && !ANDROID) notifyNew(s.events, s.messages);
+}
+
+// ---------- updates ----------
+let pageVersion = null; // the version this page was loaded from
+let updateBusy = false; // one of our own update requests is in flight
+
+// After an update the page reloads itself to match, but never over unsent text
+// or a running send: then it tries again on the next refresh.
+function reloadForUpdate(u) {
+  if (!u) return false;
+  if (pageVersion === null) pageVersion = u.version;
+  if (u.version === pageVersion) return false;
+  const typed = [...document.querySelectorAll(".msgInput"), $("friendInvite"), $("friendName")].some((i) => i.value.trim());
+  const sending = shareBusy || $("shareDlg").open || [...queues.values()].some((q) => q.workers > 0);
+  if (typed || sending) return false;
+  location.reload();
+  return true;
+}
+
+function renderUpdate(u) {
+  $("updateBox").classList.toggle("hidden", !u); // an older Courier has no updater
+  if (!u) return;
+  const v = (s) => String(s || "").replace(/^v/, "");
+  const now = v(u.version), next = v(u.latest), newer = next && next !== now;
+  const dev = u.status === "dev";
+  $("updateText").textContent = {
+    dev: "Test build. Doesn't update itself.",
+    current: `Version ${now}, up to date`,
+    checking: `Version ${now}, checking…`,
+    available: `Version ${next} is available`,
+    downloading: `Downloading ${next}…`,
+    waiting: `${next} installs when your transfers finish`,
+    installing: `Installing ${next}…` + (ANDROID ? " Your phone may ask you to confirm." : ""),
+    failed: (newer ? `Couldn't update to ${next}` : "Couldn't check for updates") + (u.error ? `: ${u.error}` : ""),
+  }[u.status] || `Version ${now}`;
+  $("updateText").classList.toggle("bad-text", u.status === "failed");
+  $("updateAutoRow").classList.toggle("hidden", dev);
+  if (!updateBusy) $("updateAuto").checked = u.auto;
+  const install = u.status === "available" || (ANDROID && u.status === "installing");
+  const btn = $("updateBtn");
+  btn.textContent = install ? "Update now" : "Check now";
+  btn.dataset.action = install ? "install" : "check";
+  btn.classList.toggle("hidden", dev);
+  btn.disabled = updateBusy || u.status === "checking" || u.status === "downloading";
+}
+
+async function updateRequest(path, body, failed) {
+  updateBusy = true; $("updateBtn").disabled = true;
+  try { await api("POST", "/api/update/" + path, body); }
+  catch (e) { alert(failed + e.message); }
+  updateBusy = false;
+  if (S) renderUpdate(S.update);
+  refresh();
 }
 
 function renderNet(net, relay) {
@@ -609,6 +664,8 @@ $("autostart").onchange = async () => {
   catch (e) { alert("Couldn't change that: " + e.message); }
   refresh();
 };
+$("updateAuto").onchange = () => updateRequest("auto", { enabled: $("updateAuto").checked }, "Couldn't change that: ");
+$("updateBtn").onclick = () => updateRequest($("updateBtn").dataset.action, undefined, "Couldn't update: ");
 $("refresh").onclick = async () => { await api("POST", "/api/ping"); refresh(); };
 $("openFolder").onclick = () => ANDROID ? window.CourierAndroid.openReceived() : api("POST", "/api/open").catch((e) => alert(e.message));
 $("quit").onclick = async () => {

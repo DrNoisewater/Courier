@@ -93,6 +93,7 @@ type Node struct {
 	pendingNote map[string][]string
 	messages    []Message
 	active      int // transfers in progress (keeps the PC awake)
+	update      *updater
 }
 
 func NewNode(id *Identity, store *Store) *Node {

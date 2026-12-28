@@ -41,22 +41,27 @@ jobs:
           GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=$V" -o dist/Courier-windows-x64.exe .
           GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags "-s -w -X main.version=$V" -o dist/Courier-mac-arm64 .
           GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.version=$V" -o dist/Courier-linux-x64 .
-      # A release signed with a throwaway key could never be updated, so no secret means no APK.
-      - name: Build APK
+      # The key signs the Android app and the update list, and every installed Courier trusts it.
+      # Without it nobody could update from this release, so stop instead of publishing.
+      # Keep other people's actions out of this job: they could read the key.
+      - name: Build the Android app and sign the update
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PASS: courier-android
           VERSION: ${{ steps.v.outputs.tag }}
         run: |
           if [[ -z "$KEYSTORE_B64" ]]; then
-            echo "::warning::The Android app was left out of this release: the ANDROID_KEYSTORE_B64 signing key secret isn't set."
-            exit 0
+            echo "::error::Nothing was released: the ANDROID_KEYSTORE_B64 signing key secret isn't set (Settings > Secrets and variables > Actions)."
+            exit 1
           fi
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" > /dev/null
-          base64 -d <<< "$KEYSTORE_B64" > "$RUNNER_TEMP/courier.p12"
-          KEYSTORE="$RUNNER_TEMP/courier.p12" KEYSTORE_PASS=courier-android android/build.sh
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.v.outputs.tag }}
-          target_commitish: ${{ github.sha }}
-          generate_release_notes: true
-          files: dist/*
+          export KEYSTORE="$RUNNER_TEMP/courier.p12"
+          trap 'rm -f "$KEYSTORE"' EXIT
+          base64 -d <<< "$KEYSTORE_B64" > "$KEYSTORE"
+          android/build.sh
+          .github/sign-update.sh "$VERSION" dist "$KEYSTORE"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.v.outputs.tag }}
+        run: gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "$TAG" --generate-notes

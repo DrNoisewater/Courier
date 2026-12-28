@@ -32,6 +32,8 @@ type Config struct {
 	LANOnly     bool     `json:"lanOnly,omitempty"`
 	Boards      []string `json:"boards,omitempty"`
 	StunServers []string `json:"stunServers,omitempty"`
+
+	NoAutoUpdate bool `json:"noAutoUpdate,omitempty"`
 }
 
 // Store is the config file, safe for concurrent use.
@@ -79,6 +81,9 @@ func loadStore(dir string) (*Store, error) {
 	}
 	return s, s.save()
 }
+
+// autoUpdate: LANOnly means staying off the internet, update checks included.
+func (c Config) autoUpdate() bool { return !c.NoAutoUpdate && !c.LANOnly }
 
 func (s *Store) save() error {
 	data, _ := json.MarshalIndent(s.cfg, "", "  ")

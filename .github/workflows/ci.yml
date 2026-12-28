@@ -20,6 +20,14 @@ jobs:
           GOOS=darwin  GOARCH=arm64 go build -o /dev/null .
           GOOS=linux   GOARCH=amd64 go build -o /dev/null .
           GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null .
+  # Windows won't overwrite a running program, so try a real self-update there.
+  update-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod }
+      - run: go test -run "UpdatesItself|OnlySigned" -v .
   android:
     runs-on: ubuntu-latest
     steps:

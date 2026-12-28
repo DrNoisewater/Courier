@@ -29,45 +29,63 @@ final class Shares {
     /** Friend the copied files are for ("" = ask), or null when the page has nothing to hear. Main thread only. */
     static String ready;
 
+    private static int copying; // main thread only
+
+    static boolean busy() {
+        return copying > 0;
+    }
+
     static void copy(Context context, List<Uri> uris, String friendKey) {
         Context app = context.getApplicationContext();
         toast(app, "Getting files ready…");
+        copying++;
         worker.execute(() -> {
-            File dir = new File(app.getFilesDir(), "courier/shared");
-            dir.mkdirs();
-            empty(dir);
-            int copied = 0, failed = 0;
-            for (Uri uri : uris) {
-                File part = new File(dir, ".part");
-                try {
-                    if (!allowed(app, uri)) throw new IOException("not allowed");
-                    try (InputStream in = app.getContentResolver().openInputStream(uri);
-                         OutputStream out = new FileOutputStream(part)) {
-                        FileUtils.copy(in, out); // InputStream.transferTo needs Android 13
-                    }
-                    if (!part.renameTo(free(dir, name(app, uri)))) throw new IOException("rename failed");
-                    copied++;
-                } catch (IOException | RuntimeException e) { // providers throw all sorts
-                    boolean full = dir.getUsableSpace() < 10_000_000 || String.valueOf(e.getMessage()).contains("ENOSPC");
-                    part.delete();
-                    if (full) {
-                        empty(dir);
-                        toast(app, "Not enough free space on the phone to send these files.");
-                        return;
-                    }
-                    failed++;
-                }
-            }
-            if (failed > 0) {
-                toast(app, failed == 1 ? "Couldn't read one of the files." : "Couldn't read " + failed + " of the files.");
-            }
-            if (copied > 0) {
+            try {
+                copyAll(app, uris, friendKey);
+            } finally {
                 main.post(() -> {
-                    ready = friendKey;
-                    MainActivity.deliverShared();
+                    copying--;
+                    Updater.proceedSoon(app, 3000);
                 });
             }
         });
+    }
+
+    private static void copyAll(Context app, List<Uri> uris, String friendKey) {
+        File dir = new File(app.getFilesDir(), "courier/shared");
+        dir.mkdirs();
+        empty(dir);
+        int copied = 0, failed = 0;
+        for (Uri uri : uris) {
+            File part = new File(dir, ".part");
+            try {
+                if (!allowed(app, uri)) throw new IOException("not allowed");
+                try (InputStream in = app.getContentResolver().openInputStream(uri);
+                     OutputStream out = new FileOutputStream(part)) {
+                    FileUtils.copy(in, out); // InputStream.transferTo needs Android 13
+                }
+                if (!part.renameTo(free(dir, name(app, uri)))) throw new IOException("rename failed");
+                copied++;
+            } catch (IOException | RuntimeException e) { // providers throw all sorts
+                boolean full = dir.getUsableSpace() < 10_000_000 || String.valueOf(e.getMessage()).contains("ENOSPC");
+                part.delete();
+                if (full) {
+                    empty(dir);
+                    toast(app, "Not enough free space on the phone to send these files.");
+                    return;
+                }
+                failed++;
+            }
+        }
+        if (failed > 0) {
+            toast(app, failed == 1 ? "Couldn't read one of the files." : "Couldn't read " + failed + " of the files.");
+        }
+        if (copied > 0) {
+            main.post(() -> {
+                ready = friendKey;
+                MainActivity.deliverShared();
+            });
+        }
     }
 
     // Only other apps' content: a file:// or our own authority could make us send our own private files.

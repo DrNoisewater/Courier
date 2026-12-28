@@ -84,6 +84,9 @@ func (u *UI) Handler() http.Handler {
 	mux.HandleFunc("GET /api/shared", u.sharedList)
 	mux.HandleFunc("POST /api/shared/send", u.sharedSend)
 	mux.HandleFunc("POST /api/shared/clear", u.sharedClear)
+	mux.HandleFunc("POST /api/update/check", u.updateAction)
+	mux.HandleFunc("POST /api/update/install", u.updateAction)
+	mux.HandleFunc("POST /api/update/auto", u.updateAction)
 	mux.HandleFunc("POST /api/ping", func(w http.ResponseWriter, r *http.Request) {
 		for _, f := range u.node.store.Get().Friends {
 			u.node.wake(f.Key)
@@ -177,6 +180,7 @@ func (u *UI) state(w http.ResponseWriter, r *http.Request) {
 		relay = map[string]any{"addrs": cfg.Relay.Addrs, "connected": relayOK, "error": relayErr, "code": encodeRelayCode(*cfg.Relay)}
 	}
 	writeJSON(w, 200, map[string]any{
+		"update": u.node.update.view(),
 		"me": map[string]any{
 			"name":          cfg.Name,
 			"key":           u.node.id.Key,

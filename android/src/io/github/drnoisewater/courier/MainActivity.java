@@ -12,6 +12,7 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.view.Gravity;
 import android.webkit.JavascriptInterface;
 import android.webkit.JsPromptResult;
@@ -37,6 +38,7 @@ public class MainActivity extends Activity {
     private static final int PICK = 1, NOTIFY = 2;
 
     private static MainActivity current; // main thread only
+    private static boolean started, resumed, picking;
 
     private FrameLayout root;
     private TextView message;
@@ -44,7 +46,7 @@ public class MainActivity extends Activity {
     private Uri url; // the core's page; null until it has started
     private boolean loaded, telling;
     private String pickKey = "";
-    private AlertDialog dialog;
+    private AlertDialog dialog, updateDialog;
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -68,7 +70,7 @@ public class MainActivity extends Activity {
             pickKey = saved.getString("pickKey", "");
         } else {
             // From the recents list the old share intent comes back; don't send it again.
-            if ((getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) share(getIntent());
+            if ((getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) handle(getIntent());
             askToNotify();
         }
     }
@@ -76,7 +78,61 @@ public class MainActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        share(intent);
+        handle(intent);
+    }
+
+    private void handle(Intent intent) {
+        if (Updater.INSTALL.equals(intent.getAction())) Updater.tapped(this);
+        else share(intent);
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        started = true;
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+        Updater.proceed(this);
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        super.onPause();
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        started = false;
+        Updater.proceedSoon(this, 3000); // not for a quick glance at something else
+    }
+
+    /** An update installed now would interrupt someone. */
+    static boolean inUse() {
+        return started || picking || Shares.busy();
+    }
+
+    /** The activity, if it can show things right now. */
+    static MainActivity onScreen() {
+        return resumed ? current : null;
+    }
+
+    void explainUpdate() {
+        if (updateDialog != null && updateDialog.isShowing()) return;
+        updateDialog = new AlertDialog.Builder(this)
+                .setMessage("Your phone will ask once to let Courier install its own updates. Turn it on, then come back.")
+                .setPositiveButton(android.R.string.ok, (d, which) -> {
+                    Updater.sentToSettings(this);
+                    start(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
+                })
+                .setNegativeButton(android.R.string.cancel, (d, which) -> Updater.notAllowed(this))
+                .setOnCancelListener(d -> Updater.notAllowed(this))
+                .show();
     }
 
     @Override
@@ -88,6 +144,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         if (current == this) current = null;
+        if (isFinishing()) picking = false;
+        if (updateDialog != null) updateDialog.dismiss();
         dropWeb();
         super.onDestroy();
         // After a failed start, only a fresh process can try again.
@@ -245,7 +303,9 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int code, int result, Intent data) {
-        if (code != PICK || result != RESULT_OK || data == null) return;
+        if (code != PICK) return;
+        picking = false;
+        if (result != RESULT_OK || data == null) return;
         List<Uri> uris = new ArrayList<>();
         ClipData clip = data.getClipData();
         if (clip != null) {
@@ -303,6 +363,7 @@ public class MainActivity extends Activity {
                         .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                 try {
                     startActivityForResult(pick, PICK);
+                    picking = true;
                 } catch (ActivityNotFoundException e) {
                     toast("This phone has no file picker.");
                 }

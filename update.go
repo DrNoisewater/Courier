@@ -66,6 +66,7 @@ type updater struct {
 
 	mu                  sync.Mutex
 	status, latest, err string
+	asked               bool // someone asked for this install; otherwise a phone waits until Courier is off screen
 }
 
 func newUpdater(n *Node, target string, install func(version, file string, now bool) error) *updater {
@@ -93,9 +94,11 @@ func (u *updater) view() map[string]any {
 	if u == nil { // only in tests
 		return nil
 	}
+	busy := u.n.Busy()
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	return map[string]any{"version": version, "auto": u.n.store.Get().autoUpdate(), "latest": u.latest, "status": u.status, "error": u.err}
+	return map[string]any{"version": version, "auto": u.n.store.Get().autoUpdate(), "latest": u.latest, "status": u.status, "error": u.err,
+		"busy": busy, "asked": u.asked}
 }
 
 func (u *updater) ask(install bool) {
@@ -171,6 +174,9 @@ func (u *updater) run(stop <-chan struct{}, now, auto bool) error {
 			return nil
 		}
 	}
+	u.mu.Lock()
+	u.asked = now
+	u.mu.Unlock()
 	u.set("installing")
 	return u.install(info.Version, u.target, now)
 }

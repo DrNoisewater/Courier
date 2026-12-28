@@ -8,13 +8,19 @@ import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ComponentName;
+import android.content.ContentUris;
 import android.content.Intent;
+import android.database.Cursor;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.webkit.JavascriptInterface;
+import android.webkit.MimeTypeMap;
 import android.webkit.JsPromptResult;
 import android.webkit.JsResult;
 import android.webkit.RenderProcessGoneDetail;
@@ -30,8 +36,11 @@ import android.widget.Toast;
 
 import org.json.JSONObject;
 
+import java.io.File;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /** A full-screen WebView on the control panel the core serves. */
 public class MainActivity extends Activity {
@@ -378,6 +387,66 @@ public class MainActivity extends Activity {
                     startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(folder, "vnd.android.document/directory"));
                 } catch (ActivityNotFoundException | SecurityException e) {
                     start(new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS));
+                }
+            });
+        }
+
+        // A received file, in whatever app opens that kind.
+        @JavascriptInterface
+        public void openFile(String path) {
+            File file = receivedFile(path);
+            if (file == null) {
+                openReceived();
+                return;
+            }
+            Uri indexed = mediaUri(file);
+            if (indexed != null) {
+                view(indexed, file);
+                return;
+            }
+            // Not in Android's media index yet: add it, which also hands back its address.
+            MediaScannerConnection.scanFile(getApplicationContext(), new String[]{file.getPath()}, null, (scanned, uri) -> {
+                if (uri != null) view(uri, file);
+                else openReceived();
+            });
+        }
+
+        // Null unless it's a file inside Download/Courier Received: the page only gets to open what we received.
+        private File receivedFile(String path) {
+            if (path == null || path.isEmpty()) return null;
+            try {
+                File root = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                        "Courier Received").getCanonicalFile();
+                File file = new File(path).getCanonicalFile();
+                return file.isFile() && file.getPath().startsWith(root.getPath() + File.separator) ? file : null;
+            } catch (IOException e) {
+                return null;
+            }
+        }
+
+        @SuppressWarnings("deprecation") // DATA is still how to look a file up by its path
+        private Uri mediaUri(File file) {
+            Uri files = MediaStore.Files.getContentUri("external");
+            try (Cursor c = getContentResolver().query(files, new String[]{MediaStore.MediaColumns._ID},
+                    MediaStore.MediaColumns.DATA + "=?", new String[]{file.getPath()}, null)) {
+                return c != null && c.moveToFirst() ? ContentUris.withAppendedId(files, c.getLong(0)) : null;
+            } catch (RuntimeException e) {
+                return null;
+            }
+        }
+
+        private void view(Uri uri, File file) {
+            String name = file.getName();
+            String type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(
+                    name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT));
+            Intent open = new Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(uri, type != null ? type : "*/*")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            runOnUiThread(() -> {
+                try {
+                    startActivity(open);
+                } catch (ActivityNotFoundException | SecurityException e) {
+                    openReceived();
                 }
             });
         }

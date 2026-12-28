@@ -582,7 +582,7 @@ func (n *Node) syncOnce(f Friend) error {
 		} else {
 			conflicts++
 			got = append(got, p)
-			n.addEvent(Event{Time: time.Now(), Dir: "sync", Friend: f.Name, Name: fmt.Sprintf("conflict in %s — kept your version as %s", p, cp), Size: l.S, OK: true})
+			n.addEvent(Event{Time: time.Now(), Dir: "sync", Key: f.Key, Friend: f.Name, Name: fmt.Sprintf("conflict in %s — kept your version as %s", p, cp), Size: l.S, OK: true})
 		}
 		done++
 	}
@@ -617,7 +617,7 @@ func (n *Node) syncOnce(f Friend) error {
 		if deleted > 0 {
 			summary += fmt.Sprintf(", %d moved to trash", deleted)
 		}
-		n.addEvent(Event{Time: time.Now(), Dir: "sync", Friend: f.Name, Name: summary, OK: true})
+		n.addEvent(Event{Time: time.Now(), Dir: "sync", Key: f.Key, Friend: f.Name, Name: summary, OK: true})
 		if n.notify != nil {
 			body := summary
 			if len(got) == 1 {

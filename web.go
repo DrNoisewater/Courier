@@ -14,9 +14,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 //go:embed ui
@@ -64,6 +66,13 @@ func (u *UI) Handler() http.Handler {
 	mux.HandleFunc("POST /api/settings", u.settings)
 	mux.HandleFunc("POST /api/friends", u.addFriend)
 	mux.HandleFunc("POST /api/friends/remove", u.removeFriend)
+	mux.HandleFunc("POST /api/friends/edit", u.editFriend)
+	mux.HandleFunc("POST /api/friends/seen", u.seenFriend)
+	mux.HandleFunc("GET /api/history", u.historyList)
+	mux.HandleFunc("POST /api/history/open", u.historyOpen)
+	mux.HandleFunc("POST /api/history/delete", u.historyDelete)
+	mux.HandleFunc("POST /api/history/clear", u.historyClear)
+	mux.HandleFunc("GET /api/words", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, codeWords) })
 	mux.HandleFunc("POST /api/relay", u.setRelay)
 	mux.HandleFunc("POST /api/pick-folder", u.pickFolder)
 	mux.HandleFunc("POST /api/share", u.setShare)
@@ -168,11 +177,15 @@ func (u *UI) state(w http.ResponseWriter, r *http.Request) {
 		Fingerprint string     `json:"fingerprint"`
 		Share       *Share     `json:"share"`
 		Sync        SyncStatus `json:"sync"`
+		Pinned      bool       `json:"pinned"`
+		Icon        string     `json:"icon"`
+		Unread      int        `json:"unread"`
 		Status
 	}
+	rev, reset, unread := u.node.history.summary()
 	friends := []friendOut{}
 	for _, f := range cfg.Friends {
-		friends = append(friends, friendOut{f.Name, f.Key, f.Addr, f.PairSecret != "", fingerprint(f.Key), f.Share, u.node.SyncStatusFor(f.Key), u.node.Status(f.Key)})
+		friends = append(friends, friendOut{f.Name, f.Key, f.Addr, f.PairSecret != "", fingerprint(f.Key), f.Share, u.node.SyncStatusFor(f.Key), f.Pinned, f.Icon, unread[f.Key], u.node.Status(f.Key)})
 	}
 	relayOK, relayErr := u.node.RelayState()
 	var relay map[string]any
@@ -200,10 +213,10 @@ func (u *UI) state(w http.ResponseWriter, r *http.Request) {
 			"defaultIgnore": defaultIgnore,
 			"home":          homeDir(),
 		},
-		"friends":  friends,
-		"events":   u.node.Events(),
-		"messages": u.node.Messages(),
-		"outbox":   u.node.outbox.list(),
+		"friends":   friends,
+		"history":   map[string]int64{"rev": rev, "reset": reset},
+		"receiving": u.node.rx.list(),
+		"outbox":    u.node.outbox.list(),
 	})
 }
 
@@ -275,6 +288,7 @@ func (u *UI) addFriend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := strings.TrimSpace(in.Name)
+	nickname := name != ""
 	if name == "" {
 		name = strings.TrimSpace(inv.Name)
 	}
@@ -293,8 +307,11 @@ func (u *UI) addFriend(w http.ResponseWriter, r *http.Request) {
 			adoptedRelay = true
 		}
 		for i := range c.Friends {
-			if c.Friends[i].Key == f.Key { // re-adding updates address/name, keeps the share
-				f.Share = c.Friends[i].Share
+			if old := c.Friends[i]; old.Key == f.Key { // re-adding updates the address, keeps what you set up
+				f.Share, f.Pinned, f.Icon = old.Share, old.Pinned, old.Icon
+				if !nickname {
+					f.Name = old.Name
+				}
 				c.Friends[i] = f
 				return nil
 			}
@@ -321,6 +338,63 @@ func (u *UI) addFriend(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	writeJSON(w, 200, map[string]any{"ok": true, "fingerprint": fingerprint(f.Key)})
+}
+
+// editFriend renames, pins or gives an icon to a friend. Fields left out stay
+// as they are. A new name only changes where new files go: nothing already on
+// disk is moved.
+func (u *UI) editFriend(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Key    string  `json:"key"`
+		Name   *string `json:"name"`
+		Pinned *bool   `json:"pinned"`
+		Icon   *string `json:"icon"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	err := u.node.store.Update(func(c *Config) error {
+		i := slices.IndexFunc(c.Friends, func(f Friend) bool { return f.Key == in.Key })
+		if i < 0 {
+			return errors.New("unknown friend")
+		}
+		f := c.Friends[i]
+		if in.Name != nil {
+			name := strings.TrimSpace(*in.Name)
+			if safeSegment(name) == "" || utf8.RuneCountInString(name) > 60 {
+				return errors.New("name must be 1–60 characters, and not just dots")
+			}
+			// Compared as folder names, so two friends never share a received folder.
+			for _, o := range c.Friends {
+				if o.Key != f.Key && name != f.Name && strings.EqualFold(safeSegment(o.Name), safeSegment(name)) {
+					return fmt.Errorf("you already have a friend called %s", o.Name)
+				}
+			}
+			f.Name = name
+		}
+		if in.Pinned != nil {
+			f.Pinned = *in.Pinned
+		}
+		if in.Icon != nil {
+			if !slices.Contains([]string{"", "person", "pc", "phone", "server"}, *in.Icon) {
+				return errors.New("unknown icon")
+			}
+			f.Icon = *in.Icon
+		}
+		c.Friends[i] = f
+		return nil
+	})
+	if err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (u *UI) seenFriend(w http.ResponseWriter, r *http.Request) {
+	u.node.history.markSeen(r.URL.Query().Get("key"))
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (u *UI) setRelay(w http.ResponseWriter, r *http.Request) {
@@ -384,7 +458,10 @@ func (u *UI) offer(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("bad size"))
 		return
 	}
-	token, offset, err := u.node.OfferFile(q.Get("key"), q.Get("path"), q.Get("id"), size)
+	files, _ := strconv.Atoi(q.Get("files")) // missing or odd numbers just mean "unknown"
+	bytes, _ := strconv.ParseInt(q.Get("bytes"), 10, 64)
+	batch := batchInfo{Batch: q.Get("batch"), Files: max(files, 0), Bytes: max(bytes, 0)}
+	token, offset, err := u.node.offerFile(q.Get("key"), q.Get("path"), q.Get("id"), size, batch)
 	if err != nil {
 		sendErr(w, err)
 		return

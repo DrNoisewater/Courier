@@ -76,6 +76,7 @@ type reach struct {
 	err     error
 	next    time.Time
 	wait    time.Duration
+	woken   int // counts wake calls
 }
 
 // startP2P must run before anything that dials.
@@ -219,6 +220,34 @@ func (p *p2p) hangUp(key string) {
 	}
 }
 
+// networkChanged gets a phone back online after it switched networks or slept.
+// Links over a network that's gone are dropped, because they would look alive
+// until they timed out. After sleep they may still work: PingAll finds out.
+func (n *Node) networkChanged(dropLinks bool) {
+	n.closePool()
+	select {
+	case n.relayKick <- struct{}{}:
+	default:
+	}
+	if p := n.p2p; p == nil {
+		go n.PingAll()
+	} else {
+		p.sig.reconnect() // once it's back, onUp calls every friend
+		p.mu.Lock()
+		p.mapped, p.mappedAt = nil, time.Time{}
+		var all []*quic.Conn
+		if dropLinks {
+			for _, cs := range p.conns {
+				all = append(all, cs...)
+			}
+		}
+		p.mu.Unlock()
+		for _, c := range all {
+			c.CloseWithError(0, "network changed")
+		}
+	}
+}
+
 func (p *p2p) live(key string) *quic.Conn {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -248,6 +277,7 @@ func (p *p2p) wake(key string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	r.next, r.wait = time.Time{}, 0
+	r.woken++
 }
 
 func (p *p2p) dial(f Friend) (*tls.Conn, error) {
@@ -285,7 +315,7 @@ func (p *p2p) link(f Friend) (*quic.Conn, error) {
 		return c, nil
 	}
 	p.mu.Lock()
-	next, last := r.next, r.err
+	next, last, woken := r.next, r.err, r.woken
 	p.mu.Unlock()
 	if last != nil && time.Now().Before(next) {
 		return nil, last
@@ -297,6 +327,9 @@ func (p *p2p) link(f Friend) (*quic.Conn, error) {
 	if err == nil {
 		r.wait = 0
 		return c, nil
+	}
+	if r.woken != woken { // something changed during the call: no pause, the next one may work
+		return nil, err
 	}
 	limit := 5 * time.Minute
 	if f.PairSecret != "" { // they don't know us yet, so only we can call
@@ -446,13 +479,8 @@ func (p *p2p) addresses() []string {
 	for _, a := range p.publicAddrs() {
 		add(a)
 	}
-	ifaces, _ := net.InterfaceAddrs()
-	for _, i := range ifaces {
-		ipn, ok := i.(*net.IPNet)
-		if !ok {
-			continue
-		}
-		if ip, ok := netip.AddrFromSlice(ipn.IP); ok && ip.Unmap().IsGlobalUnicast() {
+	for _, i := range localIPs() {
+		if ip, ok := netip.AddrFromSlice(i); ok && ip.Unmap().IsGlobalUnicast() {
 			add(netip.AddrPortFrom(ip.Unmap(), uint16(port)))
 		}
 	}

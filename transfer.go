@@ -129,7 +129,7 @@ func (n *Node) receiveFile(br *bufio.Reader, enc *json.Encoder, friend Friend, h
 
 	if need := h.Size - offset; need > 0 {
 		if free, err := diskFree(dir); err == nil && uint64(need)+spaceMargin > free {
-			fail(remoteError{fmt.Sprintf("not enough disk space on %s's PC (needs %s, has %s free)",
+			fail(remoteError{fmt.Sprintf("not enough disk space on %s's device (needs %s, has %s free)",
 				n.store.Get().Name, humanSize(uint64(need)), humanSize(free))}, true)
 			return
 		}
@@ -318,6 +318,18 @@ func (n *Node) request(f Friend, h header) (*peerConn, reply, error) {
 			return nil, reply{}, fmt.Errorf("no answer from %s: %w", f.Name, err)
 		}
 	}
+}
+
+// closePool drops all waiting connections, dead or alive.
+func (n *Node) closePool() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, list := range n.pool {
+		for _, pc := range list {
+			pc.c.Close()
+		}
+	}
+	clear(n.pool)
 }
 
 func (n *Node) closeIdle() {
@@ -532,7 +544,11 @@ func (n *Node) Messages() []Message {
 func (n *Node) busy(d int) {
 	n.mu.Lock()
 	n.active += d
+	first := d > 0 && n.active == 1
 	n.mu.Unlock()
+	if first {
+		preventSleep() // a phone may be about to doze off; keepAwakeLoop does the rest
+	}
 }
 
 func (n *Node) Busy() bool {

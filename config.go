@@ -32,6 +32,8 @@ type Config struct {
 	LANOnly     bool     `json:"lanOnly,omitempty"`
 	Boards      []string `json:"boards,omitempty"`
 	StunServers []string `json:"stunServers,omitempty"`
+
+	NoAutoUpdate bool `json:"noAutoUpdate,omitempty"`
 }
 
 // Store is the config file, safe for concurrent use.
@@ -40,6 +42,9 @@ type Store struct {
 	path string
 	cfg  Config
 }
+
+// Set by the Android app before it starts; empty on a PC.
+var phoneName, phoneReceiveDir string
 
 func loadStore(dir string) (*Store, error) {
 	s := &Store{path: filepath.Join(dir, "config.json")}
@@ -54,13 +59,18 @@ func loadStore(dir string) (*Store, error) {
 		return nil, err
 	}
 	if s.cfg.Name == "" {
-		s.cfg.Name, _ = os.Hostname()
+		if s.cfg.Name = phoneName; s.cfg.Name == "" {
+			s.cfg.Name, _ = os.Hostname()
+		}
 		if s.cfg.Name == "" {
 			s.cfg.Name = "Me"
 		}
 	}
 	if s.cfg.Port == 0 {
 		s.cfg.Port = 47700
+	}
+	if phoneReceiveDir != "" {
+		s.cfg.ReceiveDir = phoneReceiveDir
 	}
 	if s.cfg.ReceiveDir == "" {
 		home, _ := os.UserHomeDir()
@@ -71,6 +81,9 @@ func loadStore(dir string) (*Store, error) {
 	}
 	return s, s.save()
 }
+
+// autoUpdate: LANOnly means staying off the internet, update checks included.
+func (c Config) autoUpdate() bool { return !c.NoAutoUpdate && !c.LANOnly }
 
 func (s *Store) save() error {
 	data, _ := json.MarshalIndent(s.cfg, "", "  ")

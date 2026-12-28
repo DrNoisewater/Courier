@@ -1,23 +1,20 @@
-// Courier — private, encrypted file sharing between friends. No cloud.
+//go:build !android
+
 package main
 
+// Courier on a PC: command line, tray icon, restarting after an update.
+
 import (
-	"context"
 	"flag"
 	"fmt"
-	"io"
 	"log"
 	"net"
-	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"time"
 )
-
-var version = "dev"
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "relay" {
@@ -27,6 +24,7 @@ func main() {
 	dataDir := flag.String("data", "", "folder for keys and settings (default: your config folder/Courier)")
 	uiPort := flag.Int("ui-port", 47701, "port for the local control panel")
 	noBrowser := flag.Bool("no-browser", false, "don't open the control panel (used when starting with Windows)")
+	updated := flag.Bool("updated", false, "this version was just installed by an update")
 	flag.Parse()
 
 	if *dataDir == "" {
@@ -54,48 +52,28 @@ func main() {
 		fail(fmt.Errorf("can't open control panel on port %d: %w", *uiPort, err))
 	}
 
-	id, err := loadOrCreateIdentity(*dataDir)
+	// Updates: the new version is swapped in while we run, then we make way for it.
+	exe, exeErr := ownPath()
+	replaced := make(chan string, 1)
+	app, err := startApp(*dataDir, ln, exe+".new", func(v, file string, _ bool) error {
+		if exeErr != nil {
+			return exeErr
+		}
+		if err := swapIn(file, exe); err != nil {
+			return err
+		}
+		replaced <- v
+		return nil
+	})
 	if err != nil {
 		fail(err)
 	}
-	store, err := loadStore(*dataDir)
-	if err != nil {
-		fail(err)
+	defer app.stop()
+	if exeErr == nil {
+		go cleanUpdate(exe)
 	}
-	cfg := store.Get()
-
-	node := NewNode(id, store)
-	node.dataDir = *dataDir
-	if err := node.Listen(fmt.Sprintf(":%d", cfg.Port)); err != nil {
-		fail(fmt.Errorf("can't listen on port %d (another program is using it): %w", cfg.Port, err))
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	if !cfg.LANOnly {
-		boards, stun := cfg.Boards, cfg.StunServers
-		if len(boards) == 0 {
-			boards = defaultBoards
-		}
-		if len(stun) == 0 {
-			stun = defaultStun
-		}
-		if err := node.startP2P(ctx, cfg.Port, boards, stun); err != nil {
-			log.Printf("internet connections unavailable: %v", err)
-		}
-	}
-	go node.outboxLoop(ctx.Done())
-	go node.pingLoop(ctx)
-	go node.relayLoop(ctx.Done())
-	go node.keepAwakeLoop(ctx.Done())
-	go node.syncLoop(ctx.Done())
-	go cleanStaleParts(cfg.ReceiveDir)
-
-	ui, err := NewUI(node, *uiPort, *dataDir)
-	if err != nil {
-		fail(err)
-	}
-	srv := &http.Server{Handler: ui.Handler(), ReadHeaderTimeout: 10 * time.Second}
-	go srv.Serve(ln)
+	node, ui, store := app.node, app.ui, app.node.store
+	id, cfg := node.id, store.Get()
 
 	// Keep the "Start with Windows" entry pointing at this exe if it moved.
 	if autostartSupported && autostartEnabled() {
@@ -145,33 +123,27 @@ func main() {
 	if !*noBrowser {
 		openBrowser(ui.URL())
 	}
+	if *updated {
+		os.Remove(node.update.badFile())
+		if node.notify != nil {
+			node.notify("Courier was updated", "You now have version "+bare(version)+".")
+		}
+	}
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt)
 	select {
 	case <-sig:
 	case <-ui.quit:
+	case v := <-replaced:
+		log.Printf("restarting as %s", v)
+		stopTray()
+		app.stop()
+		restart(exe, v, node.update.badFile(), *uiPort)
+		os.Exit(0)
 	}
 	log.Println("shutting down")
 	stopTray()
-	node.Close()
-	sctx, scancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer scancel()
-	srv.Shutdown(sctx)
-}
-
-// setupLog writes the log to courier.log in the data folder too — on
-// Windows there's no console window, so that's where to look for problems.
-func setupLog(dir string) {
-	p := filepath.Join(dir, "courier.log")
-	if info, err := os.Stat(p); err == nil && info.Size() > 5<<20 {
-		os.Rename(p, p+".old")
-	}
-	f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return
-	}
-	log.SetOutput(io.MultiWriter(os.Stderr, f))
 }
 
 func fail(err error) {

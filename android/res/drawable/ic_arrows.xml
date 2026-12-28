@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The arrows from appIconPNG (icon.go), inside the adaptive icon safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFFFFF" android:pathData="M33.84,38.88 H61.92 V33.52 L74.16,43.92 L61.92,54.32 V48.96 H33.84 Z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M74.16,59.04 H46.08 V53.68 L33.84,64.08 L46.08,74.48 V69.12 H74.16 Z" />
+</vector>

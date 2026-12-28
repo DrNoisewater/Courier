@@ -8,22 +8,25 @@ Private, encrypted file sharing between friends. No account, no website, no clou
 2. Your invite code is **four words**, like `guitar-tiger-river-moon`. Say them out loud, or click **Copy message** for a ready-to-text message with the download link and the code.
 3. They type the words under **Got an invite code?** and click **Connect**. You both show up on each other's lists.
 
-That's it. Drag files or folders onto their name, or press **🎸 Record a clip**. Keep Courier open until they've connected. Each code works **once**; after it's used, a fresh one appears for the next person. (There's also a long code that works on a local network without the internet.)
+That's it. Drag any file or folder onto their name. Keep Courier open until they've connected. Each code works **once**; after it's used, a fresh one appears for the next person. (There's also a long code that works on a local network without the internet.)
 
 Received files go to `Courier Received\<friend's name>\`. Both of you need Courier open to transfer.
 
-## Recording clips
+## On your phone (Android)
 
-Press **Record a clip** on a friend's card to record sound or video and send it, without leaving Courier.
+Android 11 or newer. Download `Courier-android.apk` from the [latest release](https://github.com/DrNoisewater/Courier/releases/latest) and allow your phone to install it.
 
-- **Made for instruments.** Browsers normally "clean up" a microphone for voice calls, which ruins a guitar. Courier turns all of that off.
-- **Full quality.** Sound is saved as 24-bit WAV, ready to drop into a DAW. Video is MP4 where the browser supports it, otherwise WebM.
-- **Pick your input**: microphone or audio interface. A level bar warns you before you're too loud. If a guitar only comes in on one side, sound recordings are saved so they play in the middle.
-- **Trims itself.** Courier suggests cutting the silence before the first note and after the last one rings out. Drag the sliders to change it, listen back, then send.
-- **Friend offline? Send anyway.** The clip is saved in `Courier Received\My recordings\` and goes out by itself when they're online, even if you closed the page or restarted your PC in between.
-- **Plays in Courier.** Clips you send and receive are listed under **Clips** with a Play button.
+- **The phone is its own device**, with its own four-word code. Connect it to friends the same way, or to your own PC.
+- **Send** any file with **Send files** on a friend's card, or from any app's **Share** menu. It keeps sending with the app closed.
+- **Received files** are in `Download/Courier Received`.
+- **The permanent "Courier is running" notification** is what lets friends reach you.
+- **Not on the phone:** shared folders, and starting by itself when the phone restarts.
 
-Sound recordings stop at 20 minutes, video at 30.
+## Updates
+
+Courier checks GitHub for a new version when it starts and every few hours, installs it once nothing is transferring, and restarts by itself. You can turn that off in **Settings**.
+On a PC, a version that won't start is undone. On a phone, the first update asks you to allow Courier to install updates, and Android 11 asks every time.
+Every update is signed, and Courier refuses anything that isn't signed with the project's key. Version 0.5.0 and older have to be updated by hand once.
 
 ## Shared folders (two-way sync)
 
@@ -73,6 +76,7 @@ When your friend shares a folder with you, their card lights up with **"Choose w
 | Relay abuse | The relay needs a secret token, which is included in your invite codes. Without it, the relay drops the connection. |
 | Integrity | Every 4 MB chunk is checked with SHA-256 before it's written. A partial file only ever holds verified data, so resuming can't corrupt it. A file that changed since the last attempt starts over instead of mixing versions. |
 | Your disk | Incoming files can only land in `Courier Received\<friend>\`. Existing files are never overwritten, and nothing is opened or run automatically. |
+| Updates | Each new version is **signed**. Courier refuses anything that isn't signed with the project's key. |
 | Control panel | Listens on `127.0.0.1` only and needs a secret cookie. Host-header and custom-header checks stop websites from controlling it. |
 
 **Optional check:** the code next to a friend's name should match the code at the top of their Courier window.
@@ -85,7 +89,7 @@ Home routers block uninvited connections, so two PCs need a little help to meet.
 2. **Over the internet.** Each Courier asks a public STUN server (Google, Cloudflare, Nextcloud) for its own public address, then swaps addresses with the friend through public MQTT "message boards" (EMQX, HiveMQ, Mosquitto). Both then connect to each other at the same moment, which routers allow. From there everything flows directly between the two PCs.
 3. **Your own relay**, if you set one up.
 
-The public services need no account. They see your IP address and a random-looking mailbox name. The addresses themselves are sealed with a key only you and your friend have. They're free services with no guarantees, so Courier uses three of each and needs only one that you both can reach. To stay off them entirely, set `"lanOnly": true` in `%AppData%\Courier\config.json`. You can also list your own with `boards` and `stunServers`.
+The public services need no account. They see your IP address and a random-looking mailbox name. The addresses themselves are sealed with a key only you and your friend have. They're free services with no guarantees, so Courier uses three of each and needs only one that you both can reach. To stay off them entirely, set `"lanOnly": true` in `%AppData%\Courier\config.json`; that turns off automatic updates too. You can also list your own with `boards` and `stunServers`.
 
 **When it doesn't work:** some networks (phone hotspots, some offices and a few internet providers) use strict routers. If one of you is behind one, the direct connection may fail and Courier says so. The fix is a relay.
 
@@ -108,6 +112,7 @@ Requires Go 1.26 or newer. The one dependency is [quic-go](https://github.com/qu
 ```sh
 go test ./...
 GOOS=windows GOARCH=amd64 go build -ldflags "-H windowsgui" -o Courier.exe .
+android/build.sh   # Android app (needs the Android SDK and NDK)
 ```
 
 Every merge to `main` builds Windows, macOS and Linux binaries and publishes a GitHub release. The version comes from `VERSION` (first time) and then bumps the patch number automatically; edit `VERSION` to jump to a new minor or major. Pushing a tag like `v1.0.0` also releases. Dependabot keeps GitHub Actions up to date and its minor/patch PRs merge themselves once checks pass. `Courier relay` runs the relay without Docker.
@@ -115,28 +120,32 @@ Every merge to `main` builds Windows, macOS and Linux binaries and publishes a G
 ## Layout
 
 ```
-main.go       startup
+main.go       startup on a PC
+app.go        startup shared by PC and phone
 identity.go   keys, certificates, invite codes
 node.go       friend-to-friend protocol: pairing, send, receive, routing
 code.go       four-word invite codes
 signal.go     finding friends: sealed notes on public message boards
 p2p.go        direct connections through home routers (STUN, hole punching, QUIC)
-outbox.go     recorded clips: saving, queueing, playback
+outbox.go     files waiting to be sent
 relay.go      relay server and client (optional)
 transfer.go   resumable chunked transfers, connection pool, messages
 sync.go       shared folder sync engine
+update.go     automatic updates: check, verify, download
+update_pc.go  swapping in the new version, undoing a bad one
 tray_windows.go  tray icon, notifications, folder picker, start with Windows
 paths.go      safe file name handling
 config.go     settings file
 web.go        local control panel API
-ui/           control panel and clip recorder (embedded in the exe)
+ui/           control panel (embedded in the exe)
+android/      the Android app around the same core and control panel
 Dockerfile, docker-compose.yml   relay for your homelab
 ```
 
 ## Ideas for next versions
 
 - Open a port on the router automatically (UPnP), so one strict router stops being a problem
-- Phones: record or pick a video on your phone and send it through Courier
+- Shared folders on phones
 - Edit the ignore list from the UI. It's already stored per share in `config.json`.
 - A "restore from trash" button
 - Optional "ask before accepting" for big files

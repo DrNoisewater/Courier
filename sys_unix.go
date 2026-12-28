@@ -11,5 +11,3 @@ func diskFree(dir string) (uint64, error) {
 	}
 	return st.Bavail * uint64(st.Bsize), nil
 }
-
-func preventSleep() {} // not needed on the platforms we ship for

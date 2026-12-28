@@ -160,7 +160,7 @@ type signaler struct {
 func newSignaler(n *Node, addrs []string) *signaler {
 	s := &signaler{n: n, secrets: map[string][]byte{}, lookups: map[string]channel{}, seen: map[string]time.Time{}}
 	for _, a := range addrs {
-		s.boards = append(s.boards, &board{addr: a, subs: map[string]bool{}})
+		s.boards = append(s.boards, &board{addr: a, subs: map[string]bool{}, kick: make(chan struct{}, 1)})
 	}
 	return s
 }
@@ -168,6 +168,24 @@ func newSignaler(n *Node, addrs []string) *signaler {
 func (s *signaler) start(ctx context.Context) {
 	for _, b := range s.boards {
 		go s.keepConnected(ctx, b)
+	}
+}
+
+// reconnect starts every board connection over, without waiting out a pause.
+func (s *signaler) reconnect() {
+	for _, b := range s.boards {
+		b.mu.Lock()
+		if b.conn != nil {
+			b.conn.Close()
+		}
+		b.mu.Unlock()
+		select {
+		case b.kick <- struct{}{}:
+		default:
+		}
+	}
+	for i := 0; i < 50 && s.connected() > 0; i++ {
+		time.Sleep(10 * time.Millisecond) // so nobody tries to call over the old ones
 	}
 }
 
@@ -270,6 +288,8 @@ func (s *signaler) keepConnected(ctx context.Context, b *board) {
 		}
 		select {
 		case <-ctx.Done():
+		case <-b.kick:
+			backoff = 2 * time.Second
 		case <-time.After(backoff):
 			backoff = min(backoff*2, 5*time.Minute)
 		}
@@ -285,6 +305,7 @@ type board struct {
 	conn net.Conn // nil while disconnected
 	subs map[string]bool
 	pid  uint16
+	kick chan struct{} // reconnect now
 }
 
 func mqttStr(s string) []byte {

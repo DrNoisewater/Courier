@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -92,6 +93,7 @@ type Node struct {
 	pendingNote map[string][]string
 	messages    []Message
 	active      int // transfers in progress (keeps the PC awake)
+	update      *updater
 }
 
 func NewNode(id *Identity, store *Store) *Node {
@@ -255,7 +257,7 @@ func (n *Node) handle(c *tls.Conn) {
 			enc.Encode(reply{OK: true})
 			if friend.Share == nil {
 				// They're sharing a folder with us but we haven't picked where it goes.
-				if !n.SyncStatusFor(friend.Key).RemoteShare && n.notify != nil {
+				if !n.SyncStatusFor(friend.Key).RemoteShare && n.notify != nil && runtime.GOOS != "android" { // no shared folders on phones yet
 					n.notify(friend.Name+" shared a folder with you", "Open Courier to choose where it goes on your PC.")
 				}
 				n.setRemoteShare(friend.Key, true)

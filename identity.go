@@ -164,17 +164,15 @@ func validAddr(a string) error {
 func detectAddress(port int) string {
 	_, tsNet, _ := net.ParseCIDR("100.64.0.0/10")
 	var lan string
-	ifaces, _ := net.InterfaceAddrs()
-	for _, a := range ifaces {
-		ipn, ok := a.(*net.IPNet)
-		if !ok || ipn.IP.To4() == nil || ipn.IP.IsLoopback() {
+	for _, ip := range localIPs() {
+		if ip.To4() == nil || ip.IsLoopback() {
 			continue
 		}
-		if tsNet.Contains(ipn.IP) {
-			return net.JoinHostPort(ipn.IP.String(), fmt.Sprint(port))
+		if tsNet.Contains(ip) {
+			return net.JoinHostPort(ip.String(), fmt.Sprint(port))
 		}
-		if lan == "" && ipn.IP.IsPrivate() {
-			lan = net.JoinHostPort(ipn.IP.String(), fmt.Sprint(port))
+		if lan == "" && ip.IsPrivate() {
+			lan = net.JoinHostPort(ip.String(), fmt.Sprint(port))
 		}
 	}
 	if lan == "" {

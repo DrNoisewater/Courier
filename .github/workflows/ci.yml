@@ -19,3 +19,34 @@ jobs:
           GOOS=windows GOARCH=amd64 go build -o /dev/null .
           GOOS=darwin  GOARCH=arm64 go build -o /dev/null .
           GOOS=linux   GOARCH=amd64 go build -o /dev/null .
+          GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null .
+  # Windows won't overwrite a running program, so try a real self-update there.
+  update-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod }
+      - run: go test -run "UpdatesItself|OnlySigned" -v .
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod }
+      - name: Install Android SDK parts
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" > /dev/null'
+      - name: Build APK
+        env: { KEYSTORE_B64: "${{ secrets.ANDROID_KEYSTORE_B64 }}" }
+        run: |
+          # No secret on forks and Dependabot: build.sh then makes a throwaway key.
+          if [[ -n "$KEYSTORE_B64" ]]; then
+            base64 -d <<< "$KEYSTORE_B64" > "$RUNNER_TEMP/courier.p12"
+            export KEYSTORE="$RUNNER_TEMP/courier.p12" KEYSTORE_PASS=courier-android
+          fi
+          android/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Courier-android
+          path: dist/Courier-android.apk
+          if-no-files-found: error

@@ -33,12 +33,7 @@
       <div id="noFriends" class="empty hidden">
         No friends yet. Give someone your four-word code, or type in theirs. Only one of you needs to do it.
       </div>
-      <label class="check"><input type="checkbox" id="skipJunk" checked> When sending folders, skip <code>.git</code>, <code>node_modules</code>, <code>__pycache__</code>, <code>.venv</code>, <code>.vs</code></label>
-    </div>
-
-    <div class="card hidden" id="clipsCard">
-      <h2>Clips</h2>
-      <ul id="clips" class="clips"></ul>
+      <label class="check pc-only"><input type="checkbox" id="skipJunk" checked> When sending folders, skip <code>.git</code>, <code>node_modules</code>, <code>__pycache__</code>, <code>.venv</code>, <code>.vs</code></label>
     </div>
 
     <div class="card">
@@ -101,12 +96,16 @@
           <span class="hint">Blank = auto (<code id="detected"></code>). Courier tries this first, then connects over the internet. Port <code id="port"></code>.</span>
         </label>
       </details>
-      <label>Save received files to
+      <label class="pc-only">Save received files to
         <div class="row"><input id="setDir"><button id="browseDir" class="ghost small hidden">Browse…</button></div>
       </label>
-      <label class="check hidden" id="autostartRow"><input type="checkbox" id="autostart"> Start Courier with Windows (runs quietly in the tray)</label>
+      <label class="check hidden pc-only" id="autostartRow"><input type="checkbox" id="autostart"> Start Courier with Windows (runs quietly in the tray)</label>
       <button id="saveSettings">Save settings</button>
       <p id="setMsg" class="hint"></p>
+      <div id="updateBox" class="hidden">
+        <label class="check" id="updateAutoRow"><input type="checkbox" id="updateAuto"> Update Courier automatically</label>
+        <div class="update-row"><span id="updateText" class="hint" role="status"></span><button id="updateBtn" class="ghost small">Check now</button></div>
+      </div>
     </div>
   </section>
 </main>
@@ -121,7 +120,6 @@
       </div>
       <button class="ghost small danger remove">Remove</button>
     </div>
-    <button class="record">🎸 Record a clip</button>
     <ul class="outbox"></ul>
     <div class="drop">
       <div>Drop files or folders here to send</div>
@@ -155,36 +153,15 @@
   </div>
 </template>
 
-<dialog id="rec">
-  <div class="rec-head">
-    <h2>Record a clip for <span id="recTo"></span></h2>
-    <button id="recClose" class="ghost small" aria-label="Close">✕</button>
-  </div>
-  <div id="recLive">
-    <div class="row tabs"><button id="recAudio" class="ghost small">🎙 Sound only</button><button id="recVideo" class="ghost small">🎥 Video</button></div>
-    <video id="recPreview" class="hidden" autoplay muted playsinline></video>
-    <label>Microphone or audio interface<select id="recMic"></select></label>
-    <label id="recCamRow" class="hidden">Camera<select id="recCam"></select></label>
-    <div class="bar level"><div class="fill" id="recLevel"></div></div>
-    <p id="recMsg" class="hint" role="status"></p>
-    <div class="rec-go"><button id="recGo">● Record</button><span id="recTime">0:00</span></div>
-    <label class="check"><input type="checkbox" id="recCount" checked> Count down 3 seconds first</label>
-  </div>
-  <div id="recReview" class="hidden">
-    <audio id="recPlay" controls></audio>
-    <video id="recPlayVideo" class="hidden" controls playsinline></video>
-    <div id="recTrim">
-      <canvas id="recWave" width="900" height="90"></canvas>
-      <div class="row"><label>Start<input type="range" id="recStart" min="0" value="0"></label><label>End<input type="range" id="recEnd" min="0" value="0"></label></div>
-      <div class="row"><label class="check"><input type="checkbox" id="recBoost"> Make it louder</label><span id="recLen" class="hint"></span></div>
-    </div>
-    <p id="recNote" class="hint warn" role="status"></p>
-    <label>Name<input id="recName" maxlength="80"></label>
-    <div class="row"><button id="recSend">Send</button><button id="recAgain" class="ghost">Record again</button></div>
-  </div>
+<dialog id="shareDlg" aria-labelledby="shareTitle">
+  <h2 id="shareTitle" tabindex="-1" autofocus></h2>
+  <ul id="shareList" class="share-list"></ul>
+  <p id="shareTotal" class="hint"></p>
+  <div id="shareFriends"></div>
+  <p id="shareErr" class="hint bad-text" role="alert"></p>
+  <button id="shareCancel" class="ghost">Cancel</button>
 </dialog>
 
 <script src="/app.js"></script>
-<script src="/recorder.js"></script>
 </body>
 </html>

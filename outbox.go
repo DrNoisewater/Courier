@@ -18,14 +18,15 @@ import (
 )
 
 type outItem struct {
-	ID    string    `json:"id"`
-	Key   string    `json:"key"`
-	Name  string    `json:"name"`
-	Path  string    `json:"path"`
-	Size  int64     `json:"size"`
-	Added time.Time `json:"added"`
-	Error string    `json:"error,omitempty"` // refused by the friend's side: needs a person
-	Temp  bool      `json:"temp,omitempty"`  // Path is our own copy: delete it when done
+	ID        string    `json:"id"`
+	Key       string    `json:"key"`
+	Name      string    `json:"name"`
+	Path      string    `json:"path"`
+	Size      int64     `json:"size"`
+	Added     time.Time `json:"added"`
+	Error     string    `json:"error,omitempty"` // refused by the friend's side: needs a person
+	Temp      bool      `json:"temp,omitempty"`  // Path is our own copy: delete it when done
+	batchInfo           // files shared together, for the friend's progress bar
 
 	sent    int64
 	sending bool
@@ -195,7 +196,7 @@ func (n *Node) sendQueued(it *outItem) {
 			return remoteError{"the file was moved or deleted"}
 		}
 		defer f.Close()
-		_, err = n.SendFileID(it.Key, it.Name, it.ID, it.Size, &outReader{File: f, o: o, it: it})
+		_, err = n.sendFile(it.Key, it.Name, it.ID, it.Size, &outReader{File: f, o: o, it: it}, it.batchInfo)
 		return err
 	}()
 	o.mu.Lock()

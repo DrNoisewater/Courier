@@ -1,691 +1,351 @@
 "use strict";
-const $ = (id) => document.getElementById(id);
-const JUNK = new Set([".git", "node_modules", "__pycache__", ".venv", ".vs"]);
-const PARALLEL = 3;     // files uploaded at once per friend
-const MAX_TRIES = 40;   // with backoff ≈ 35 minutes of retrying per file
+// Refreshing, navigation, transfer progress and the hooks Android calls.
+let stopped = false;
+document.documentElement.classList.toggle("android", ANDROID);
 
-// Inside the Android app the page is the whole app, and Java does a few things
-// for it (file picker, share sheet, clipboard). Absent on PCs.
-const ANDROID = !!window.CourierAndroid;
-if (ANDROID) document.documentElement.classList.add("android");
+// ---------- transfers ----------
+// Everything that is moving (or waiting to) as one kind of card.
+const outTrack = new Map(); // key -> what the outbox has held since it was last empty
 
-async function api(method, path, body) {
-  const r = await fetch(path, {
-    method,
-    headers: { "X-Courier": "1", "Content-Type": "application/json" },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) { const e = new Error(j.error || r.statusText); e.retry = !!j.retry; e.status = r.status; throw e; }
-  return j;
-}
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const fmtSize = (n) => {
-  if (n < 1024) return n + " B";
-  const u = ["KB", "MB", "GB", "TB"]; let i = -1;
-  do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
-  return n.toFixed(n < 10 ? 1 : 0) + " " + u[i];
-};
-const fmtLeft = (sec) => {
-  if (!isFinite(sec) || sec < 0) return "";
-  if (sec < 60) return "less than a minute left";
-  if (sec < 3600) return "about " + Math.round(sec / 60) + " min left";
-  const h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60);
-  return "about " + h + " h" + (m ? " " + m + " min" : "") + " left";
-};
-const hhmm = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-
-// ---------- state & rendering ----------
-let S = null;               // last state from the server
-let settingsLoaded = false;
-let friendSig = "";
-const cards = new Map();    // key -> card element
-const queues = new Map();   // key -> send queue
-
-async function refresh() {
-  let s;
-  try { s = await api("GET", "/api/state"); } catch (e) { return; }
-  S = s;
-  if (reloadForUpdate(s.update)) return;
-  renderUpdate(s.update);
-  $("myName").textContent = s.me.name;
-  $("myFp").textContent = s.me.fingerprint;
-  if ($("invite").value !== s.me.invite) $("invite").value = s.me.invite;
-  $("code").textContent = s.me.code;
-  renderNet(s.me.net, s.me.relay);
-  renderRelay(s.me.relay);
-  $("detected").textContent = s.me.detected;
-  $("port").textContent = s.me.port;
-  $("browseDir").classList.toggle("hidden", !s.me.picker);
-  $("autostartRow").classList.toggle("hidden", !s.me.autostart.supported);
-  if (document.activeElement !== $("autostart")) $("autostart").checked = s.me.autostart.enabled;
-  if (!settingsLoaded) {
-    $("setName").value = s.me.name;
-    $("setAdvertise").value = s.me.advertise || "";
-    $("setDir").value = s.me.receiveDir;
-    settingsLoaded = true;
+function trackOutbox() {
+  const byKey = new Map();
+  for (const o of S.outbox || []) { if (!byKey.has(o.key)) byKey.set(o.key, []); byKey.get(o.key).push(o); }
+  for (const k of outTrack.keys()) if (!byKey.has(k)) outTrack.delete(k);
+  const now = performance.now();
+  for (const [key, items] of byKey) {
+    let t = outTrack.get(key);
+    if (!t) outTrack.set(key, (t = { sizes: new Map(), rate: 0, lastT: 0, lastB: 0 }));
+    for (const o of items) t.sizes.set(o.id, o.size);
+    t.items = items;
+    t.bytes = [...t.sizes.values()].reduce((a, b) => a + b, 0);
+    t.done = t.bytes - items.reduce((a, o) => a + o.size - o.sent, 0);
+    if (!t.lastT) { t.lastT = now; t.lastB = t.done; }
+    else if (now - t.lastT >= 700) {
+      const r = Math.max(0, ((t.done - t.lastB) / (now - t.lastT)) * 1000);
+      t.rate = t.rate ? t.rate * 0.6 + r * 0.4 : r;
+      t.lastT = now; t.lastB = t.done;
+    }
   }
-  if (s.me.tray) $("notifyBtn").classList.add("hidden"); // Windows notifications come from the tray
-  renderFriends(s.friends);
-  if ($("shareDlg").open) paintShareFriends();
-  renderEvents(s.events);
-  renderMessages(s.messages);
-  if (!s.me.tray && !ANDROID) notifyNew(s.events, s.messages);
 }
 
-// ---------- updates ----------
-let pageVersion = null; // the version this page was loaded from
-let updateBusy = false; // one of our own update requests is in flight
+const speed = (rate, left) => rate > 0 ? [fmtSize(rate) + "/s", left / rate > 5 ? fmtLeft(left / rate) : ""] : [];
+const line = (...p) => p.filter(Boolean).join(" · ");
 
-// After an update the page reloads itself to match, but never over unsent text
-// or a running send: then it tries again on the next refresh.
-function reloadForUpdate(u) {
-  if (!u) return false;
-  if (pageVersion === null) pageVersion = u.version;
-  if (u.version === pageVersion) return false;
-  const typed = [...document.querySelectorAll(".msgInput"), $("friendInvite"), $("friendName")].some((i) => i.value.trim());
-  const sending = shareBusy || $("shareDlg").open || [...queues.values()].some((q) => q.workers > 0);
-  if (typed || sending) return false;
-  location.reload();
-  return true;
+function incomingCard(r) {
+  const top = r.name.includes("/") ? r.name.split("/")[0] + "/" : r.name;
+  const known = r.bytes > 0;
+  const done = r.state === "done", waiting = r.state === "waiting";
+  const pct = done ? 1 : known ? r.doneBytes / r.bytes : r.size > 0 ? r.done / r.size : 0;
+  return {
+    id: "in" + r.id, key: r.key, dir: "in", pct, moving: !done && !waiting, finished: done,
+    doneBytes: known ? r.doneBytes : r.done, bytes: known ? r.bytes : r.size,
+    title: (done ? "Received " : "Receiving ") + (r.files === 1 ? r.name : top.endsWith("/") ? top : plural(r.files || r.doneFiles + 1, "file")),
+    meta: line(
+      r.files === 1 ? "" : r.files > 0 ? `${done ? r.files : Math.min(r.files, r.doneFiles + 1)} of ${plural(r.files, "file")}` : `${plural(r.doneFiles, "file")} so far`,
+      known ? `${fmtSize(r.doneBytes)} of ${fmtSize(r.bytes)}` : fmtSize(r.done) + " of " + fmtSize(r.size),
+      ...(done || waiting ? [] : speed(r.rate, (known ? r.bytes - r.doneBytes : r.size - r.done)))),
+    sub: done || r.files === 1 ? "" : r.name,
+    status: waiting ? "Connection dropped. Waiting for it to come back…" : "", tone: waiting ? "amber" : "",
+    actions: [], rows: [],
+  };
 }
 
-function renderUpdate(u) {
-  $("updateBox").classList.toggle("hidden", !u); // an older Courier has no updater
-  if (!u) return;
-  const v = (s) => String(s || "").replace(/^v/, "");
-  const now = v(u.version), next = v(u.latest), newer = next && next !== now;
-  const dev = u.status === "dev";
-  $("updateText").textContent = {
-    dev: "Test build. Doesn't update itself.",
-    current: `Version ${now}, up to date`,
-    checking: `Version ${now}, checking…`,
-    available: `Version ${next} is available`,
-    downloading: `Downloading ${next}…`,
-    waiting: `${next} installs when your transfers finish`,
-    installing: `Installing ${next}…` + (ANDROID ? " Your phone may ask you to confirm." : ""),
-    failed: (newer ? `Couldn't update to ${next}` : "Couldn't check for updates") + (u.error ? `: ${u.error}` : ""),
-  }[u.status] || `Version ${now}`;
-  $("updateText").classList.toggle("bad-text", u.status === "failed");
-  $("updateAutoRow").classList.toggle("hidden", dev);
-  if (!updateBusy) $("updateAuto").checked = u.auto;
-  const install = u.status === "available" || (ANDROID && u.status === "installing");
-  const btn = $("updateBtn");
-  btn.textContent = install ? "Update now" : "Check now";
-  btn.dataset.action = install ? "install" : "check";
-  btn.classList.toggle("hidden", dev);
-  btn.disabled = updateBusy || u.status === "checking" || u.status === "downloading";
+function queueCard(key, q) {
+  const running = q.workers > 0;
+  const sent = sentBytes(q);
+  const pct = !running ? (q.cancelled ? sent / (q.totalBytes || 1) : 1) : q.totalBytes ? sent / q.totalBytes : q.done / q.total;
+  const act = [...q.active.entries()];
+  const what = q.title || plural(q.total, "file");
+  const noted = act.find(([, r]) => r.note), resumed = act.find(([, r]) => r.resumedAt > 0);
+  const c = { id: "q" + key, key, dir: "out", pct: Math.min(1, pct), moving: running && !noted, finished: !running,
+    doneBytes: sent, bytes: q.totalBytes, rows: [], actions: [], sub: "", status: "", tone: "" };
+  if (running) {
+    c.title = "Sending " + what;
+    c.meta = line(q.total > 1 ? `${Math.min(q.total, q.done + 1)} of ${plural(q.total, "file")}` : "", `${fmtSize(sent)} of ${fmtSize(q.totalBytes)}`,
+      ...(noted ? [] : speed(q.rate, q.totalBytes - sent)));
+    c.sub = act.length && q.total > 1 ? act[0][0].path + (act.length > 1 ? ` (+${act.length - 1} more)` : "") : "";
+    if (noted) { c.status = noted[1].note; c.tone = "amber"; }
+    else if (resumed) c.status = `Resumed at ${fmtSize(resumed[1].resumedAt)}`;
+    c.actions = [{ label: "Cancel", cls: "ghost danger", fn: () => cancelQueue(key) }];
+  } else {
+    const ok = q.done - q.failed;
+    if (q.cancelled) { c.title = "Stopped sending " + what; c.meta = `${ok} of ${q.total} sent. Send again to resume.`; c.tone = "amber"; }
+    else if (q.failed) {
+      c.title = "Couldn't send " + plural(q.failed, "file"); c.meta = `${ok} of ${q.total} sent`;
+      c.status = q.error; c.tone = "bad";
+      c.actions.push({ label: "Try again", cls: "", fn: () => { const items = q.failedItems; queues.delete(key); enqueue(key, items); } });
+    } else { c.title = "Sent " + what; c.meta = line(q.total > 1 ? plural(ok, "file") : "", fmtSize(q.totalBytes)); }
+    c.actions.push({ label: "Dismiss", fn: () => { queues.delete(key); changed(); } });
+  }
+  return c;
 }
 
-async function updateRequest(path, body, failed) {
-  updateBusy = true; $("updateBtn").disabled = true;
-  try { await api("POST", "/api/update/" + path, body); }
-  catch (e) { alert(failed + e.message); }
-  updateBusy = false;
-  if (S) renderUpdate(S.update);
+const outboxAct = async (path, o) => {
+  try {
+    await api("POST", `/api/outbox/${path}?id=${o.id}`);
+    if (path === "remove") outTrack.get(o.key)?.sizes.delete(o.id);
+  } catch (e) { fail()(e); }
   refresh();
+};
+function outboxCard(key, t) {
+  const f = friend(key), online = !!f?.online, items = t.items;
+  const cur = items.find((o) => o.sending && !o.error) || items.find((o) => !o.error);
+  const failed = items.filter((o) => o.error);
+  const total = t.sizes.size, done = total - items.length;
+  const moving = !!cur && cur.sending && online && cur.sent > 0;
+  const state = !cur ? "" : moving ? "" : cur.sending && online ? "Connecting…" : online ? "Waiting to send" : `Sends when ${f?.name || "they"} ${f ? "is" : "are"} online`;
+  const rows = [...items].sort((a, b) => !!b.error - !!a.error).slice(0, 2).map((o) => ({
+    id: o.id, name: o.name,
+    state: o.error ? "Couldn't send: " + o.error : o.sending && online && o.sent ? `${o.size ? Math.floor((o.sent / o.size) * 100) : 0}%` : fmtSize(o.size),
+    bad: !!o.error,
+    actions: [...(o.error ? [{ label: "Try again", fn: () => outboxAct("retry", o) }] : []), { label: "Don't send", fn: () => outboxAct("remove", o) }],
+  }));
+  return {
+    id: "ob" + key, key, dir: "out", pct: t.bytes ? t.done / t.bytes : 0, moving, finished: false, idle: !moving && !(cur && online),
+    doneBytes: t.done, bytes: t.bytes,
+    title: cur ? (moving ? "Sending " : "To send: ") + (total === 1 ? cur.name : plural(total, "file")) : "Couldn't send " + plural(failed.length, "file"),
+    meta: line(total > 1 ? `${Math.min(total, done + 1)} of ${total} files` : "", `${fmtSize(t.done)} of ${fmtSize(t.bytes)}`,
+      ...(moving ? speed(t.rate, t.bytes - t.done) : [])),
+    sub: "", status: state, tone: !cur ? "bad" : moving ? "" : "amber",
+    actions: [], rows, more: items.length - rows.length,
+  };
+}
+
+function transfers() {
+  if (!S) return [];
+  const out = (S.receiving || []).map(incomingCard);
+  for (const [key, q] of queues) if (friend(key)) out.push(queueCard(key, q));
+  for (const [key, t] of outTrack) out.push(outboxCard(key, t));
+  return out;
+}
+let cardsNow = [];
+function combine(list) {
+  const live = list.filter((c) => !c.finished && !c.idle);
+  if (!live.length) return null;
+  const known = live.filter((c) => c.bytes > 0);
+  const bytes = known.reduce((a, c) => a + c.bytes, 0);
+  const dir = live.every((c) => c.dir === "in") ? "in" : "out";
+  return { pct: bytes ? known.reduce((a, c) => a + c.doneBytes, 0) / bytes : null, dir, moving: live.some((c) => c.moving), n: live.length,
+    label: live.length > 1 ? `${live.length} transfers` : live[0].title };
+}
+const transferSummary = (key) => combine(cardsNow.filter((c) => c.key === key));
+
+function paintBar(bar, fill, pct, dir, moving) {
+  setClass(bar, `bar ${dir}${moving ? " moving" : ""}`);
+  const x = `translateX(${(Math.max(0, Math.min(1, pct || 0)) - 1) * 100}%)`;
+  if (fill.style.transform !== x) fill.style.transform = x;
+}
+
+function makeCard() {
+  const n = el("div", "xfer"), head = el("div", "xhead");
+  n._ic = icon("down"); n._title = el("strong"); n._pct = el("span", "pct");
+  head.append(n._ic, n._title, n._pct);
+  n._bar = el("div", "bar"); n._fill = el("span", "fill"); n._bar.append(n._fill);
+  n._bar.setAttribute("role", "progressbar");
+  n._meta = el("div", "meta"); n._sub = el("div", "meta clip"); n._status = el("div", "status");
+  n._rows = el("ul", "xrows"); n._more = el("div", "meta"); n._acts = el("div", "btnrow end");
+  n.append(head, n._bar, n._meta, n._sub, n._status, n._rows, n._more, n._acts);
+  return n;
+}
+function updateCard(n, c) {
+  setClass(n, `xfer ${c.dir} ${c.tone}`);
+  setIcon(n._ic, c.finished && !c.tone ? "check" : c.dir === "in" ? "down" : "up");
+  setText(n._title, c.title);
+  setText(n._pct, Math.floor(c.pct * 100) + "%");
+  paintBar(n._bar, n._fill, c.pct, c.dir, c.moving);
+  n._bar.setAttribute("aria-valuenow", String(Math.floor(c.pct * 100)));
+  n._bar.setAttribute("aria-label", c.title);
+  for (const [node, text] of [[n._meta, c.meta], [n._sub, c.sub], [n._status, c.status], [n._more, c.more > 0 ? `and ${c.more} more` : ""]]) { setText(node, text); show(node, !!text); }
+  reconcile(n._rows, c.rows, (r) => r.id, () => {
+    const li = el("li");
+    li._n = el("span", "clip"); li._s = el("span", "meta"); li._a = el("span", "btnrow");
+    li.append(li._n, li._s, li._a);
+    return li;
+  }, (li, r) => { setText(li._n, r.name); setText(li._s, r.state); setClass(li._s, "meta" + (r.bad ? " bad" : "")); actionRow(li._a, r.actions); });
+  show(n._rows, c.rows.length > 0);
+  actionRow(n._acts, c.actions);
+  show(n._acts, c.actions.length > 0);
+}
+
+// ---------- navigation ----------
+function go(screen, key) {
+  closeSheet();
+  if (screen === "conn") {
+    if (view.key !== key || view.screen !== "conn") view.tab = "chat";
+    if (view.key !== key) tlKey = null;
+    view.key = key; store.set("last", key);
+    useDraft(key);
+  }
+  if (screen === "history" && view.screen !== "history") histShown = PAGE;
+  view.screen = screen;
+  if (screen === "add") loadWords();
+  render();
+}
+for (const b of document.querySelectorAll("[data-go]")) b.onclick = () => go(b.dataset.go);
+
+function render() {
+  if (stopped) return;
+  const root = document.documentElement;
+  root.classList.toggle("desk", isDesk());
+  root.classList.toggle("phone", !isDesk());
+  if (S) {
+    if (view.screen === "conn" && !friend(view.key)) view.screen = "home";
+    if (view.screen === "home" && isDesk()) { // a PC always shows someone
+      const first = friend(store.get("last", "")) || friendsSorted()[0];
+      if (first) { view.screen = "conn"; view.key = first.key; view.tab = "chat"; useDraft(first.key); }
+      else view.screen = "add";
+    }
+  }
+  root.dataset.screen = view.screen;
+  for (const s of document.querySelectorAll(".screen")) show(s, s.id === "scr-" + view.screen);
+  for (const b of document.querySelectorAll("[data-go]")) {
+    if (b.dataset.go === view.screen) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+  }
+  if (!S) return;
+  cardsNow = transfers();
+  renderLists();
+  if (view.screen === "conn") {
+    renderConn();
+    const dock = $("liveDock"), stick = nearBottom();
+    reconcile(dock, cardsNow.filter((c) => c.key === view.key), (c) => c.id, makeCard, updateCard);
+    show(dock, dock.childElementCount > 0);
+    if (stick) toBottom();
+  }
+  if (view.screen === "add") renderAdd();
+  if (view.screen === "history") renderHistory();
+  renderSettings();
+  renderDetails();
+  renderNet(S.me.net, S.me.relay);
+  renderOverall();
+  if ($("shareDlg").open) paintShareFriends();
+}
+
+// Progress arrives many times a second; paint a few times a second.
+let paintTimer = null;
+function changed() { if (!paintTimer) paintTimer = setTimeout(() => { paintTimer = null; render(); }, 120); }
+
+function renderOverall() {
+  // On a connection its own cards are on screen already.
+  const list = cardsNow.filter((c) => view.screen !== "conn" || c.key !== view.key);
+  const t = combine(list), box = $("overall");
+  show(box, !!t);
+  if (t) {
+    setText($("ovText"), t.n > 1 ? t.label : `${t.label} · ${friend(list.find((c) => !c.finished && !c.idle).key)?.name || ""}`);
+    setText($("ovPct"), t.pct == null ? "" : Math.floor(t.pct * 100) + "%");
+    const bar = box.querySelector(".bar");
+    paintBar(bar, bar.firstElementChild, t.pct, t.dir, t.moving);
+    box.onclick = () => go("conn", list.find((c) => !c.finished && !c.idle).key);
+  }
+  const all = combine(cardsNow);
+  const unread = S.friends.reduce((a, f) => a + (f.unread || 0), 0);
+  for (const b of document.querySelectorAll(".badge.unread")) { setText(b, unread); show(b, unread > 0); }
+  const title = (unread ? `(${unread}) ` : "") + (all && all.pct != null ? Math.floor(all.pct * 100) + "% · " : "") + "Courier";
+  if (document.title !== title) document.title = title;
 }
 
 function renderNet(net, relay) {
   const viaRelay = relay && relay.connected;
-  const [text, cls, tip] = net === "ready" || viaRelay ? ["Ready to connect", "ok-text", "Friends with your invite code can reach you from anywhere."]
-    : net === "strict" ? ["Strict router", "warn", "Your router makes direct connections difficult. Some friends may not be able to connect without a relay (Settings → Advanced)."]
-    : net === "connecting" ? ["Getting online…", "warn", "Looking for an internet connection."]
-    : ["Local network only", "warn", "Friends can only reach you on the same network or over Tailscale."];
-  $("net").textContent = "● " + text; $("net").className = "net " + cls; $("net").title = tip;
-}
-
-function renderRelay(r) {
-  const st = $("relayStatus");
-  if (!r) {
-    st.textContent = "";
-  } else if (r.connected) {
-    st.textContent = "✓ Connected to relay (" + r.addrs[0] + "). Friends can reach you from anywhere.";
-    st.className = "hint ok-text";
-  } else {
-    st.textContent = "⚠ Can't reach relay " + r.addrs[0] + (r.error ? " — " + r.error : "") + ". Retrying…";
-    st.className = "hint bad-text";
+  const [text, cls, tip] = net === "ready" || viaRelay ? ["Ready to connect", "good", "Friends with your invite code can reach you from anywhere."]
+    : net === "strict" ? ["Strict router", "amber", "Your router makes direct connections difficult. Some friends may not be able to connect without a relay (Settings → Advanced)."]
+    : net === "connecting" ? ["Getting online…", "amber", "Looking for an internet connection."]
+    : ["Local network only", "amber", "Friends can only reach you on the same network or over Tailscale."];
+  for (const b of [$("net"), $("sideNet")]) {
+    setText(b, text); setClass(b, "net " + cls); b.title = tip;
+    b.onclick = () => toast(tip);
   }
 }
+$("refresh").onclick = async () => { await api("POST", "/api/ping").catch(fail()); toast("Checking who's online…"); refresh(); };
 
-function renderFriends(friends) {
-  const sig = JSON.stringify(friends.map((f) => [f.key, f.name, f.addr, f.pending]));
-  if (sig !== friendSig) {
-    friendSig = sig;
-    const box = $("friends");
-    box.replaceChildren();
-    cards.clear();
-    for (const f of friends) {
-      const card = buildFriend(f);
-      cards.set(f.key, card);
-      box.append(card);
-      paintProgress(f.key);
-    }
-    $("noFriends").classList.toggle("hidden", friends.length > 0);
+// ---------- refreshing ----------
+let refreshing = null, lost = false, histLoaded = false;
+function refresh() {
+  // One at a time, but whoever asks always gets an answer newer than the call.
+  if (refreshing) return refreshing.then(() => refresh());
+  return (refreshing = load().finally(() => (refreshing = null)));
+}
+let loadedOnce = false;
+async function load() {
+  if (stopped) return;
+  let s;
+  try { s = await api("GET", "/api/state"); } catch { lost = true; return; }
+  s.friends = s.friends || [];
+  S = s;
+  if (reloadForUpdate(s.update)) return;
+  trackOutbox();
+  await loadHistory(s.history);
+  if (!loadedOnce) {
+    loadedOnce = true;
+    if (!s.friends.length) { view.screen = "add"; loadWords(); }
   }
-  for (const f of friends) {
-    const card = cards.get(f.key);
-    card._friend = f;
-    const dot = card.querySelector(".dot");
-    dot.classList.toggle("on", f.online && !f.pending);
-    dot.title = f.online ? "Online" : "Offline — Courier isn't running on their side";
-    card.querySelector(".fvia").textContent = f.pending ? "connecting…" : f.online ? (f.via === "relay" ? "online via relay" : f.via === "direct" || f.via === "internet" ? "online · direct" : "online") : "offline";
-    if (ANDROID) card.querySelector(".sendFiles").disabled = f.pending;
-    renderShare(card, f);
-    renderOutbox(card, f);
+  render();
+  markSeen();
+}
+
+// Only what changed is fetched; a removal (or a restarted engine) starts over.
+async function loadHistory(h) {
+  if (!h) return;
+  const restart = lost || h.reset !== histReset || h.rev < histRev;
+  if (!restart && h.rev === histRev) return;
+  let r;
+  try { r = await api("GET", "/api/history?after=" + (restart ? 0 : histRev)); } catch { return; }
+  if (restart) hist.clear();
+  const fresh = [];
+  for (const it of r.items || []) {
+    if (!hist.has(it.id)) fresh.push(it);
+    hist.set(it.id, it);
   }
+  histRev = r.rev; histReset = r.reset; lost = false;
+  if (histLoaded && !restart) { notify(fresh); welcome(fresh.find((it) => it.kind === "pair")); }
+  histLoaded = true;
 }
 
-// Files waiting to be delivered to this friend.
-function renderOutbox(card, f) {
-  const items = (S.outbox || []).filter((o) => o.key === f.key);
-  card.querySelector(".outbox").replaceChildren(...items.map((o) => {
-    const li = el("li"), act = (label, path) => {
-      const b = el("button", "ghost small", label);
-      b.onclick = async () => { await api("POST", `/api/outbox/${path}?id=${o.id}`).catch((e) => alert(e.message)); refresh(); };
-      return b;
-    };
-    const state = o.error ? "couldn't send: " + o.error
-      : o.sending && f.online && !o.sent ? "connecting…"
-      : o.sending && f.online ? `sending ${o.size ? Math.floor((o.sent / o.size) * 100) : 0}%`
-      : f.online ? "waiting to send" : `sends when ${f.name} is online`;
-    li.append(el("span", "n", o.name), el("span", o.error ? "s bad-text" : "s", state));
-    if (o.error) li.append(act("Try again", "retry"));
-    li.append(act("Don't send", "remove"));
-    return li;
-  }));
+// Someone just used your code: say so, and go to them if you were waiting for it.
+function welcome(it) {
+  if (!it || !friend(it.key)) return;
+  toast(`${it.friend} connected with you`);
+  if (view.screen === "add" && !addBusy && !addDirty() && !document.querySelector("dialog[open]")) go("conn", it.key);
 }
 
-function renderShare(card, f) {
-  const box = card.querySelector(".share"), st = card.querySelector(".share-state");
-  const msg = card.querySelector(".share-msg"), path = card.querySelector(".share-path");
-  const show = (cls, on) => card.querySelector(cls).classList.toggle("hidden", !on);
-  const sy = f.sync || {};
-  if (ANDROID) { // no shared folders on phones yet; only say so if the friend offered one
-    const note = card.querySelector(".no-sync");
-    note.textContent = `${f.name} shared a folder with you. Shared folders only work on PCs for now.`;
-    note.classList.toggle("hidden", !(f.share || sy.remoteShare));
-    return;
-  }
-  box.classList.toggle("highlight", !f.share && sy.remoteShare);
-  if (!f.share) {
-    st.textContent = ""; st.className = "share-state";
-    path.textContent = "";
-    msg.textContent = sy.remoteShare
-      ? `✨ ${f.name} shared a folder with you. Choose where it should live on your PC (any folder or drive) and it'll fill up automatically.`
-      : `Keep a folder (or a whole drive) mirrored with ${f.name}. They choose their own folder on their PC.`;
-    card.querySelector(".shareChoose").textContent = sy.remoteShare ? "Choose where to put it…" : "Choose folder…";
-    show(".shareChoose", true); show(".shareOpen", false); show(".shareNow", false); show(".shareConfirm", false); show(".shareStop", false);
-    return;
-  }
-  path.textContent = f.share.path;
-  card.querySelector(".shareChoose").textContent = "Change…";
-  show(".shareChoose", true); show(".shareOpen", true); show(".shareStop", true);
-  show(".shareNow", sy.state !== "syncing"); show(".shareConfirm", sy.state === "confirm");
-  let label = "", cls = "share-state", text = sy.message || "";
-  switch (sy.state) {
-    case "ok":
-      label = "✓ In sync"; cls += " ok";
-      text = `${sy.files} file${sy.files === 1 ? "" : "s"}` + (sy.lastSync ? ` · checked ${hhmm(sy.lastSync)}` : "") + (sy.conflicts ? ` · ${sy.conflicts} conflict${sy.conflicts === 1 ? "" : "s"} kept as copies` : "");
-      break;
-    case "syncing": label = "⟳ Syncing"; cls += " busy"; break;
-    case "confirm": label = "⚠ Needs your OK"; cls += " warn"; break;
-    case "error": label = "⚠ Paused"; cls += " err"; break;
-    default: label = "Waiting"; cls += " warn"; if (!text) text = "Starting…";
-  }
-  st.textContent = label; st.className = cls;
-  msg.textContent = text;
+let seenBusy = false;
+function markSeen() {
+  const f = view.screen === "conn" && view.tab === "chat" && !document.hidden && friend(view.key);
+  if (!f || !f.unread || seenBusy) return;
+  seenBusy = true;
+  api("POST", "/api/friends/seen?key=" + qk(f.key)).then(() => { f.unread = 0; changed(); }, () => {}).finally(() => (seenBusy = false));
 }
 
-function buildFriend(f) {
-  const card = $("friendTpl").content.firstElementChild.cloneNode(true);
-  card._friend = f;
-  const cur = () => card._friend;
-  card.querySelector(".fname").textContent = f.name;
-  card.querySelector(".ffp").textContent = f.fingerprint;
-  if (f.pending) card.querySelector(".friend-top").after(el("div", "pending", `Waiting for ${f.name} to open Courier to finish connecting…`));
-  card.querySelector(".remove").onclick = async () => {
-    if (!confirm(`Remove ${f.name}? They won't be able to send you files anymore${ANDROID ? "." : ", and folder sync with them stops (your files stay)."}`)) return;
-    await api("POST", "/api/friends/remove?key=" + encodeURIComponent(f.key));
-    refresh();
-  };
-
-  // files & folders
-  if (ANDROID) {
-    const send = el("button", "sendFiles", "Send files");
-    send.onclick = () => window.CourierAndroid.pickFiles(f.key);
-    card.querySelector(".drop").replaceWith(send);
-    card.querySelector(".share").after(el("div", "no-sync hint hidden"));
-  } else wireDrop(card, f);
-  card.querySelector(".cancel").onclick = () => {
-    const q = queues.get(f.key);
-    if (!q || !q.workers || !confirm("Cancel the remaining transfers? Partly sent files resume if you send them again later.")) return;
-    q.cancelled = true; q.items = [];
-    for (const x of q.xhrs) x.abort();
-  };
-
-  // messages
-  const msgInput = card.querySelector(".msgInput"), msgSend = card.querySelector(".msgSend");
-  const sendMsg = async () => {
-    const text = msgInput.value;
-    if (!text.trim()) return;
-    msgSend.disabled = true;
-    try { await api("POST", "/api/text", { key: f.key, text }); msgInput.value = ""; msgInput.rows = 1; refresh(); }
-    catch (e) { alert("Couldn't send: " + e.message); }
-    msgSend.disabled = false;
-  };
-  if (ANDROID) msgInput.placeholder = "Message or link…";
-  msgSend.onclick = sendMsg;
-  msgInput.onkeydown = (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendMsg(); } };
-  msgInput.oninput = () => { msgInput.rows = Math.min(10, Math.max(1, msgInput.value.split("\n").length)); };
-
-  // shared folder
-  card.querySelector(".shareChoose").onclick = () => chooseShare(cur());
-  card.querySelector(".shareOpen").onclick = () => api("POST", "/api/share/open?key=" + encodeURIComponent(f.key)).catch((e) => alert(e.message));
-  card.querySelector(".shareNow").onclick = async () => { await api("POST", "/api/share/sync?key=" + encodeURIComponent(f.key)); setTimeout(refresh, 800); };
-  card.querySelector(".shareConfirm").onclick = async () => {
-    if (!confirm("Apply the deletions? The files will be moved to the .courier-trash folder inside your shared folder, so you can still get them back.")) return;
-    await api("POST", "/api/share/confirm?key=" + encodeURIComponent(f.key)); refresh();
-  };
-  card.querySelector(".shareStop").onclick = async () => {
-    if (!confirm(`Stop syncing with ${cur().name}? Your files stay where they are; changes just stop flowing. You can choose a folder again later.`)) return;
-    await api("POST", "/api/share", { key: f.key, path: "" }); refresh();
-  };
-  return card;
-}
-
-// Drag and drop, and the file and folder buttons (PCs).
-function wireDrop(card, f) {
-  const drop = card.querySelector(".drop");
-  const fileInput = card.querySelector(".fileInput"), folderInput = card.querySelector(".folderInput");
-  card.querySelector(".pickFiles").onclick = () => fileInput.click();
-  card.querySelector(".pickFolder").onclick = () => folderInput.click();
-  fileInput.onchange = () => { enqueue(f, [...fileInput.files].map((x) => ({ file: x, path: x.name }))); fileInput.value = ""; };
-  folderInput.onchange = () => { enqueue(f, filterJunk([...folderInput.files].map((x) => ({ file: x, path: x.webkitRelativePath || x.name })))); folderInput.value = ""; };
-  drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
-  drop.ondragleave = () => drop.classList.remove("over");
-  drop.ondrop = async (e) => { e.preventDefault(); drop.classList.remove("over"); enqueue(f, filterJunk(await filesFromDrop(e.dataTransfer))); };
-}
-
-async function chooseShare(f) {
-  const current = f.share ? f.share.path : "";
-  let path;
-  try {
-    if (S.me.picker) {
-      const r = await api("POST", "/api/pick-folder", { start: current || S.me.home, title: `Choose the folder or drive to keep in sync with ${f.name}` });
-      if (r.cancelled) return;
-      path = r.path;
-    } else {
-      const sep = S.me.home.includes("\\") ? "\\" : "/";
-      path = prompt(`Full path of the folder to keep in sync with ${f.name}:`, current || `${S.me.home}${sep}Courier Shared${sep}${f.name}`);
-      if (!path) return;
-    }
-  } catch (e) { alert(e.message); return; }
-  if (/^[A-Za-z]:\\?$/.test(path) || path === "/") {
-    if (!confirm(`You picked the whole drive ${path}.\n\nEverything on it (except system folders) will be mirrored with ${f.name}, and their changes will be written to it. Continue?`)) return;
-  }
-  if (!confirm(`Keep "${path}" in sync with ${f.name}?\n\n• Files added, changed or deleted there will change on their PC too, and theirs on yours.\n• Deleted files go to a .courier-trash folder — never erased.\n• If you both edit the same file, both versions are kept.`)) return;
-  try { await api("POST", "/api/share", { key: f.key, path, ignore: (f.share && f.share.ignore) || [] }); refresh(); }
-  catch (e) { alert("Can't use that folder: " + e.message); }
-}
-
-function filterJunk(items) {
-  if (!$("skipJunk").checked) return items;
-  return items.filter((it) => !it.path.split("/").slice(0, -1).some((seg) => JUNK.has(seg)));
-}
-
-function filesFromDrop(dt) {
-  // Entries must be grabbed synchronously, before any await.
-  const entries = [...dt.items].map((i) => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
-  const plain = [...dt.files];
-  return (async () => {
-    if (!entries.length) return plain.map((f) => ({ file: f, path: f.name }));
-    const out = [];
-    for (const e of entries) await walk(e, "", out);
-    return out;
-  })();
-}
-
-async function walk(entry, prefix, out) {
-  if (entry.isFile) {
-    const f = await new Promise((res, rej) => entry.file(res, rej));
-    out.push({ file: f, path: prefix + entry.name });
-  } else if (entry.isDirectory) {
-    if ($("skipJunk").checked && JUNK.has(entry.name)) return;
-    const reader = entry.createReader();
-    for (;;) {
-      const batch = await new Promise((res, rej) => reader.readEntries(res, rej));
-      if (!batch.length) break;
-      for (const e of batch) await walk(e, prefix + entry.name + "/", out);
-    }
-  }
-}
-
-// ---------- sending ----------
-// Each file gets a stable id from friend + path + size + modified time, so
-// sending the same file again after a drop resumes instead of restarting.
-async function transferId(key, it) {
-  const src = `${key}|${it.path}|${it.file.size}|${it.file.lastModified}`;
-  const h = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(src)));
-  return [...h.slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-function enqueue(friend, items) {
-  if (!items.length) return;
-  let q = queues.get(friend.key);
-  if (!q || !q.workers) {
-    q = { items: [], workers: 0, done: 0, failed: 0, total: 0, totalBytes: 0, doneBytes: 0,
-          active: new Map(), xhrs: new Set(), rate: 0, lastT: 0, lastB: 0, cancelled: false };
-    queues.set(friend.key, q);
-  }
-  q.items.push(...items);
-  q.total += items.length;
-  q.totalBytes += items.reduce((a, it) => a + it.file.size, 0);
-  while (q.workers < PARALLEL && q.workers < q.items.length) worker(friend.key, q);
-}
-
-async function worker(key, q) {
-  q.workers++;
-  while (q.items.length && !q.cancelled) {
-    const it = q.items.shift();
-    const rec = { sent: 0, note: "", resumedAt: 0 };
-    q.active.set(it, rec);
-    for (let attempt = 1; ; attempt++) {
-      paintProgress(key);
-      try { await sendOne(key, it, q, rec); break; }
-      catch (e) {
-        if (q.cancelled) break;
-        if (!e.retry || attempt >= MAX_TRIES) { q.failed++; break; }
-        const wait = Math.min(60, 5 * 2 ** Math.min(attempt - 1, 4));
-        for (let t = wait; t > 0 && !q.cancelled; t--) {
-          rec.note = `${shortErr(e.message)} — retrying in ${t}s, will pick up where it stopped`;
-          paintProgress(key);
-          await sleep(1000);
-        }
-        rec.note = "";
-      }
-    }
-    q.active.delete(it);
-    q.doneBytes += it.file.size;
-    q.done++;
-    refreshSoon();
-  }
-  q.workers--;
-  paintProgress(key);
-}
-
-let refreshTimer = null;
-function refreshSoon() { if (!refreshTimer) refreshTimer = setTimeout(() => { refreshTimer = null; refresh(); }, 400); }
-
-const shortErr = (m) => {
-  if (/connection|tcp|EOF|reset|broken pipe|network error/i.test(m) && !/offline/.test(m)) return "Connection dropped";
-  return m.length > 80 ? m.slice(0, 77) + "…" : m;
-};
-
-async function sendOne(key, it, q, rec) {
-  const id = await transferId(key, it);
-  const qs = `key=${encodeURIComponent(key)}&path=${encodeURIComponent(it.path)}&size=${it.file.size}&id=${id}`;
-  const offer = await api("POST", "/api/send/offer?" + qs);
-  const offset = offer.offset || 0;
-  rec.resumedAt = offset;
-  rec.sent = offset;
-  return new Promise((resolve, reject) => {
-    const x = new XMLHttpRequest();
-    q.xhrs.add(x);
-    x.open("POST", "/api/send?token=" + encodeURIComponent(offer.token));
-    x.setRequestHeader("X-Courier", "1");
-    x.upload.onprogress = (e) => { rec.sent = offset + e.loaded; sampleRate(q); paintProgress(key); };
-    const finish = () => q.xhrs.delete(x);
-    x.onload = () => {
-      finish();
-      let j = {}; try { j = JSON.parse(x.responseText); } catch {}
-      if (x.status < 300) return resolve(j);
-      const err = new Error(j.error || "HTTP " + x.status); err.retry = !!j.retry; reject(err);
-    };
-    x.onerror = () => { finish(); const e = new Error("connection error"); e.retry = true; reject(e); };
-    x.onabort = () => { finish(); reject(new Error("cancelled")); };
-    x.send(it.file.slice(offset));
-  });
-}
-
-function sentBytes(q) {
-  let b = q.doneBytes;
-  for (const r of q.active.values()) b += r.sent;
-  return b;
-}
-
-function sampleRate(q) {
-  const now = performance.now(), b = sentBytes(q);
-  if (!q.lastT) { q.lastT = now; q.lastB = b; return; }
-  if (now - q.lastT < 700) return;
-  const r = ((b - q.lastB) / (now - q.lastT)) * 1000;
-  q.rate = q.rate ? q.rate * 0.7 + r * 0.3 : r;
-  q.lastT = now; q.lastB = b;
-}
-
-function paintProgress(key) {
-  const q = queues.get(key), card = cards.get(key);
-  if (!q || !card) return;
-  card.querySelector(".progress").classList.remove("hidden");
-  const running = q.workers > 0;
-  card.querySelector(".cancel").classList.toggle("hidden", !running);
-  const sent = sentBytes(q);
-  const overall = q.totalBytes ? sent / q.totalBytes : q.total ? q.done / q.total : 1;
-  card.querySelector(".fill").style.width = Math.min(100, overall * 100).toFixed(1) + "%";
-  let text;
-  if (running) {
-    const act = [...q.active.entries()];
-    const first = act[0];
-    const name = first ? first[0].path + (act.length > 1 ? ` (+${act.length - 1} more)` : "") : "";
-    text = q.total > 1 ? `Sending ${q.done + 1}–${Math.min(q.total, q.done + act.length)} of ${q.total} · ${Math.floor(overall * 100)}% — ${name}`
-                       : `Sending ${name} · ${Math.floor(overall * 100)}%`;
-    const noted = act.find(([, r]) => r.note);
-    if (noted) text += ` · ${noted[1].note}`;
-    else if (q.rate > 0) {
-      const left = (q.totalBytes - sent) / q.rate;
-      text += ` · ${fmtSize(q.rate)}/s` + (left > 5 ? ` · ${fmtLeft(left)}` : "");
-    }
-    const resumed = act.find(([, r]) => r.resumedAt > 0);
-    if (resumed && !noted) text += ` · resumed at ${fmtSize(resumed[1].resumedAt)}`;
-  } else if (q.cancelled) {
-    text = `Cancelled — ${q.done - q.failed} of ${q.total} sent. Send again to resume.`;
-  } else {
-    text = `Done: ${q.total - q.failed} of ${q.total} sent (${fmtSize(q.totalBytes)})` + (q.failed ? ` · ${q.failed} failed (see Activity)` : " ✓");
-  }
-  const pt = card.querySelector(".ptext");
-  pt.textContent = text; pt.title = text;
-}
-
-// ---------- activity ----------
-let eventSig = "";
-function renderEvents(events) {
-  const sig = events.length + ":" + (events[0] ? events[0].time : "");
-  if (sig === eventSig) return;
-  eventSig = sig;
-  const ul = $("events");
-  ul.replaceChildren();
-  $("noEvents").classList.toggle("hidden", events.length > 0);
-  // Collapse a folder send ("game/…" × 500) into one line.
-  const grouped = [];
-  for (const e of events.slice(0, 2000)) {
-    const top = e.name.includes("/") ? e.name.split("/")[0] + "/" : null;
-    const last = grouped[grouped.length - 1];
-    if (top && last && last.top === top && last.dir === e.dir && last.friend === e.friend && last.ok === e.ok && e.ok &&
-        (e.dir === "in" || e.dir === "out") && Math.abs(new Date(last.time) - new Date(e.time)) < 120000) {
-      last.count++; last.size += e.size;
-      continue;
-    }
-    grouped.push({ ...e, top, count: 1 });
-  }
-  for (const g of grouped.slice(0, 200)) {
-    const e = g.count > 1 ? { ...g, name: `${g.top} (${g.count} files)` } : g;
-    const li = el("li");
-    const icon = { in: "↓", out: "↑", pair: "★", sync: "⟳" }[e.dir] || "•";
-    let text;
-    if (e.dir === "pair") text = `${e.friend} connected with you`;
-    else if (e.dir === "sync") text = `shared folder with ${e.friend}: ${e.name}`;
-    else text = `${e.dir === "in" ? "from" : "to"} ${e.friend}: ${e.name}`;
-    li.append(
-      el("span", "t", hhmm(e.time)),
-      el("span", e.dir === "pair" ? "in" : e.dir, icon),
-      el("span", "n", text),
-      el("span", "s", e.dir === "pair" || e.dir === "sync" ? "" : e.ok ? fmtSize(e.size) : "failed"),
-    );
-    li.querySelector(".n").title = text;
-    if (!e.ok && e.error) li.append(el("span", "err", e.error));
-    ul.append(li);
-  }
-}
-
-// ---------- messages ----------
-let msgSig = "";
-function renderMessages(msgs) {
-  const sig = msgs.length + ":" + (msgs[0] ? msgs[0].time : "");
-  if (sig === msgSig) return;
-  msgSig = sig;
-  const ul = $("messages");
-  ul.replaceChildren();
-  $("noMessages").classList.toggle("hidden", msgs.length > 0);
-  for (const m of msgs) {
-    const li = el("li");
-    const head = el("div", "mhead");
-    head.append(el("span", m.dir, m.dir === "in" ? "↓" : "↑"), el("span", "who", `${m.dir === "in" ? "from" : "to"} ${m.friend} · ${hhmm(m.time)}`));
-    const copy = el("button", "ghost small", "Copy");
-    copy.onclick = async () => {
-      try { await writeClipboard(m.text); copy.textContent = "Copied ✓"; } catch { copy.textContent = "Copy failed"; }
-      setTimeout(() => (copy.textContent = "Copy"), 1500);
-    };
-    head.append(copy);
-    li.append(head, el("pre", "", m.text)); // plain text, never rendered as HTML
-    ul.append(li);
-  }
-}
+let soon = null;
+function refreshSoon() { if (!soon) soon = setTimeout(() => { soon = null; refresh(); }, 400); }
 
 // ---------- browser notifications (only when there's no tray icon) ----------
-let seenUntil = null, unread = 0;
-function notifyNew(events, msgs) {
-  const items = [
-    ...events.filter((e) => e.ok && (e.dir === "in" || e.dir === "pair" || e.dir === "sync")).map((e) => ({ t: e.time,
-      title: e.dir === "pair" ? `${e.friend} connected with you` : e.dir === "sync" ? `Shared folder updated from ${e.friend}` : `${e.friend} sent you a file`,
-      body: e.dir === "pair" ? "" : e.dir === "sync" ? e.name : `${e.name} (${fmtSize(e.size)})` })),
-    ...msgs.filter((m) => m.dir === "in").map((m) => ({ t: m.time, title: `Message from ${m.friend}`, body: m.text.slice(0, 140) })),
-  ];
-  const newest = items.reduce((a, i) => (i.t > a ? i.t : a), "");
-  if (seenUntil === null) { seenUntil = newest; return; }
-  const fresh = items.filter((i) => i.t > seenUntil);
-  if (newest > seenUntil) seenUntil = newest;
+function notify(items) {
+  if (ANDROID || S.me.tray || !("Notification" in window) || Notification.permission !== "granted") return;
+  const fresh = items.filter((it) => it.ok && (it.dir === "in" || it.kind === "pair" || it.kind === "sync")).map((it) => ({
+    title: it.kind === "pair" ? `${it.friend} connected with you` : it.kind === "sync" ? `Shared folder updated from ${it.friend}`
+      : it.kind === "text" ? `Message from ${it.friend}` : `${it.friend} sent you a file`,
+    body: it.kind === "pair" ? "" : it.kind === "text" ? String(it.text).slice(0, 140) : it.kind === "sync" ? it.name : `${it.name} (${fmtSize(it.size)})`,
+  }));
   if (!fresh.length) return;
-  if (document.hidden) { unread += fresh.length; document.title = `(${unread}) Courier`; }
-  if ("Notification" in window && Notification.permission === "granted") {
-    const first = fresh[0];
-    new Notification(fresh.length > 1 ? `${fresh.length} new items in Courier` : first.title,
-      { body: fresh.length > 1 ? fresh.map((i) => i.title).join("\n") : first.body, tag: "courier", icon: "/favicon.png" });
-  }
+  new Notification(fresh.length > 1 ? `${fresh.length} new items in Courier` : fresh[0].title,
+    { body: fresh.length > 1 ? fresh.map((i) => i.title).join("\n") : fresh[0].body, tag: "courier", icon: "/favicon.png" });
 }
-document.addEventListener("visibilitychange", () => { if (!document.hidden) { unread = 0; document.title = "Courier"; } });
-if (!ANDROID && "Notification" in window && Notification.permission === "default") $("notifyBtn").classList.remove("hidden");
+if (!ANDROID && "Notification" in window && Notification.permission === "default") show($("notifyBtn"), true);
 $("notifyBtn").onclick = async () => {
   const p = await Notification.requestPermission();
-  $("notifyBtn").classList.add("hidden");
+  show($("notifyBtn"), false);
   if (p === "granted") new Notification("Courier notifications are on", { body: "You'll be told when files or messages arrive.", icon: "/favicon.png" });
-};
-
-// ---------- buttons ----------
-const DOWNLOAD = "https://github.com/DrNoisewater/Courier/releases/latest/download/Courier-windows-x64.exe";
-const APK = "https://github.com/DrNoisewater/Courier/releases/latest/download/Courier-android.apk";
-async function writeClipboard(text) {
-  if (ANDROID) return window.CourierAndroid.copy(text);
-  await navigator.clipboard.writeText(text);
-}
-async function copyText(btn, text) {
-  try { await writeClipboard(text); }
-  catch { const t = el("textarea", "", text); document.body.append(t); t.select(); document.execCommand("copy"); t.remove(); }
-  const label = btn.textContent;
-  btn.textContent = "Copied ✓"; btn.disabled = true;
-  setTimeout(() => { btn.textContent = label; btn.disabled = false; }, 1500);
-}
-const inviteMessage = () => `Let's send each other files with Courier. No sign-up.
-
-1. Get it:
-Windows: ${DOWNLOAD}
-Android: ${APK}
-2. Open it and type this under "Got an invite code?":
-
-${S.me.code}`;
-$("copyMsg").onclick = (e) => copyText(e.target, inviteMessage());
-if (ANDROID) {
-  $("copyMsg").textContent = "Share invite";
-  $("copyMsg").onclick = () => { if (S) window.CourierAndroid.shareText(inviteMessage()); };
-}
-$("copyCode").onclick = (e) => copyText(e.target, S.me.code);
-$("copyInvite").onclick = (e) => copyText(e.target, S.me.invite);
-$("friendInvite").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); $("addFriend").click(); } };
-$("newInvite").onclick = async () => {
-  if (!confirm("Make a new invite code? The current one will stop working.")) return;
-  await api("POST", "/api/invite/new"); refresh();
-};
-$("addFriend").onclick = async () => {
-  const msg = $("addMsg"), btn = $("addFriend");
-  if (btn.disabled || !$("friendInvite").value.trim()) return;
-  btn.disabled = true;
-  msg.textContent = "Looking for your friend…";
-  try {
-    const r = await api("POST", "/api/friends", { invite: $("friendInvite").value, name: $("friendName").value });
-    msg.textContent = `Connecting… Optional safety check: their code is ${r.fingerprint} — it should match the code at the top of their Courier.`;
-    $("friendInvite").value = ""; $("friendName").value = "";
-    refresh();
-  } catch (e) { msg.textContent = "⚠ " + e.message; }
-  btn.disabled = false;
-};
-$("saveRelay").onclick = async () => {
-  try { await api("POST", "/api/relay", { code: $("relayCode").value }); $("relayMsg").textContent = "Saved. Connecting…"; $("relayCode").value = ""; refresh(); }
-  catch (e) { $("relayMsg").textContent = "⚠ " + e.message; }
-};
-$("clearRelay").onclick = async () => {
-  if (!confirm("Remove the relay? Courier will only connect directly.")) return;
-  await api("POST", "/api/relay", { code: "" }); refresh();
-};
-$("saveSettings").onclick = async () => {
-  try {
-    await api("POST", "/api/settings", { name: $("setName").value, advertise: $("setAdvertise").value, receiveDir: $("setDir").value });
-    $("setMsg").textContent = "Saved.";
-    refresh();
-  } catch (e) { $("setMsg").textContent = "⚠ " + e.message; }
-};
-$("browseDir").onclick = async () => {
-  try {
-    const r = await api("POST", "/api/pick-folder", { start: $("setDir").value, title: "Where should received files be saved?" });
-    if (!r.cancelled) { $("setDir").value = r.path; $("setMsg").textContent = "Click Save settings to use this folder."; }
-  } catch (e) { alert(e.message); }
-};
-$("autostart").onchange = async () => {
-  try { await api("POST", "/api/autostart", { enabled: $("autostart").checked }); }
-  catch (e) { alert("Couldn't change that: " + e.message); }
-  refresh();
-};
-$("updateAuto").onchange = () => updateRequest("auto", { enabled: $("updateAuto").checked }, "Couldn't change that: ");
-$("updateBtn").onclick = () => updateRequest($("updateBtn").dataset.action, undefined, "Couldn't update: ");
-$("refresh").onclick = async () => { await api("POST", "/api/ping"); refresh(); };
-$("openFolder").onclick = () => ANDROID ? window.CourierAndroid.openReceived() : api("POST", "/api/open").catch((e) => alert(e.message));
-$("quit").onclick = async () => {
-  if (!confirm(ANDROID ? "Quit Courier? Friends can't send you files until you open it again."
-    : "Quit Courier? Friends can't send you files and folder sync stops until you start it again.")) return;
-  await api("POST", "/api/quit").catch(() => {});
-  if (ANDROID) return document.body.replaceChildren(el("p", "stopped", "Courier has stopped.")); // the app closes itself
-  document.body.innerHTML = "<p style='padding:40px'>Courier has stopped. You can close this tab.</p>";
 };
 
 // ---------- files handed over by the Android app ----------
 let shareFiles = [];       // waiting in Courier for a friend to be picked
-let shareSig = "", shareBusy = false;
+let shareBusy = false;
 
 // The app has copied files in. With a key they're for that friend; without one
 // (the phone's Share menu) we ask who.
 window.onSharedFiles = async (key) => {
   try {
     if (key) {
-      await api("POST", "/api/shared/send?key=" + encodeURIComponent(key));
+      await api("POST", "/api/shared/send?key=" + qk(key));
       await refresh();
       return;
     }
@@ -694,51 +354,53 @@ window.onSharedFiles = async (key) => {
     for (let i = 0; !S && i < 60; i++) { await refresh(); if (!S) await sleep(500); }
     if (!S) throw new Error("Courier isn't answering. Close it and open it again.");
     openShare(files);
-  } catch (e) { alert("Couldn't send: " + e.message); }
+  } catch (e) { toast("Couldn't send: " + e.message, true); }
 };
 
 // Android's Back button: close whatever is on top. False means nothing was open.
 window.onBack = () => {
+  if ($("ask").open) { answer(null); return true; }
   if ($("shareDlg").open) { cancelShare(); return true; }
+  if ($("sheet").open) { closeSheet(); return true; }
+  if (view.screen !== "home") { go("home"); return true; }
   return false;
 };
 
 function openShare(files) {
   shareFiles = files;
-  const n = files.length, shown = 5;
-  $("shareTitle").textContent = `Send ${n} file${n === 1 ? "" : "s"} to…`;
-  const rows = files.slice(0, shown).map((f) => {
+  closeSheet();
+  const n = files.length, max = 4;
+  $("shareTitle").textContent = `Send ${plural(n, "file")} to…`;
+  const rows = files.slice(0, max).map((f) => {
     const li = el("li");
-    li.append(el("span", "n", f.name), el("span", "s", fmtSize(f.size)));
+    li.append(el("span", "clip", f.name), el("span", "meta", fmtSize(f.size)));
     return li;
   });
-  if (n > shown) rows.push(el("li", "more", `and ${n - shown} more`));
+  if (n > max) rows.push(el("li", "meta", `and ${n - max} more`));
   $("shareList").replaceChildren(...rows);
   $("shareTotal").textContent = n === 1 ? "" : "Total: " + fmtSize(files.reduce((a, f) => a + f.size, 0));
   $("shareErr").textContent = "";
-  shareSig = "";
   paintShareFriends();
-  if (!$("shareDlg").open) $("shareDlg").showModal();
+  openDialog($("shareDlg"));
 }
 
 function paintShareFriends() {
-  const friends = (S && S.friends) || [];
-  const sig = JSON.stringify([shareBusy, friends.map((f) => [f.key, f.name, f.online, f.pending])]);
-  if (sig === shareSig) return; // don't replace buttons under a finger
-  shareSig = sig;
-  if (!friends.length) {
-    $("shareFriends").replaceChildren(el("p", "empty", "No friends in Courier yet. Connect with someone first, then share the files again."));
-    return;
-  }
-  $("shareFriends").replaceChildren(...friends.map((f) => {
-    const b = el("button", "ghost share-to"), who = el("span", "who");
-    who.append(el("span", "fname", f.name),
-      el("span", "fmeta", f.pending ? "still connecting…" : f.online ? "online" : `sends when ${f.name} is online`));
-    b.append(el("span", f.online && !f.pending ? "dot on" : "dot"), who);
-    b.disabled = f.pending || shareBusy;
+  const friends = friendsSorted(), box = $("shareFriends");
+  reconcile(box, friends.length ? friends : [null], (f) => (f ? f.key : ""), (f) => {
+    if (!f) return el("p", "empty", "No connections yet. Connect with someone first, then share the files again.");
+    const b = el("button", "btn ghost share-to"), who = el("span", "who");
+    b._ic = icon("person"); b._name = el("span", "name"); b._sub = el("span", "meta");
+    who.append(b._name, b._sub);
+    b.append(b._ic, who);
     b.onclick = () => sendShare(f.key);
     return b;
-  }));
+  }, (b, f) => {
+    if (!f) return;
+    setIcon(b._ic, friendIcon(f));
+    setText(b._name, f.name);
+    setText(b._sub, f.pending ? "Still connecting…" : f.online ? "Online" : `Sends when ${f.name} is online`);
+    b.disabled = f.pending || shareBusy;
+  });
 }
 
 async function sendShare(key) {
@@ -747,13 +409,12 @@ async function sendShare(key) {
   $("shareCancel").disabled = true;
   $("shareErr").textContent = "";
   try {
-    await api("POST", "/api/shared/send?key=" + encodeURIComponent(key));
+    await api("POST", "/api/shared/send?key=" + qk(key));
     shareFiles = [];
-    $("shareDlg").close();
+    closeDialog($("shareDlg"));
     await refresh();
-    const card = cards.get(key);
-    if (card) card.scrollIntoView({ block: "center" });
-  } catch (e) { $("shareErr").textContent = "⚠ Couldn't send: " + e.message; }
+    go("conn", key);
+  } catch (e) { $("shareErr").textContent = "Couldn't send: " + e.message; }
   shareBusy = false; $("shareCancel").disabled = false;
   paintShareFriends();
 }
@@ -761,18 +422,25 @@ async function sendShare(key) {
 async function cancelShare() {
   if (shareBusy) return;
   shareFiles = [];
-  $("shareDlg").close();
+  closeDialog($("shareDlg"));
   try { await api("POST", "/api/shared/clear"); }
-  catch (e) { alert("Couldn't cancel: " + e.message); }
+  catch (e) { toast("Couldn't cancel: " + e.message, true); }
 }
 $("shareCancel").onclick = cancelShare;
 $("shareDlg").oncancel = (e) => { e.preventDefault(); cancelShare(); };
 
-// Stop the browser from opening files dropped outside a drop zone.
-window.addEventListener("dragover", (e) => e.preventDefault());
-window.addEventListener("drop", (e) => e.preventDefault());
-
+// ---------- start ----------
+wide.addEventListener("change", render);
+xwide.addEventListener("change", render);
+render();
 refresh();
-// On a phone the app often sits in the background: don't use battery on a page nobody sees.
-setInterval(() => { if (!ANDROID || !document.hidden) refresh(); }, 2000);
-if (ANDROID) document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+// 500 ms while something is moving, 2 s otherwise. On a phone the app often
+// sits in the background: don't use battery on a page nobody sees.
+(function tick() {
+  const busy = cardsNow.some((c) => !c.finished && !c.idle);
+  setTimeout(async () => {
+    if (!ANDROID || !document.hidden) await refresh().catch((e) => console.error(e));
+    if (!stopped) tick();
+  }, busy ? 500 : 2000);
+})();
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });

@@ -5,19 +5,21 @@ Private, encrypted file sharing between friends. No account, no website, no clou
 ## Getting started
 
 1. You and your friend both open `Courier.exe`.
-2. Your invite code is **four words**, like `guitar-tiger-river-moon`. Say them out loud, or click **Copy message** for a ready-to-text message with the download link and the code.
-3. They type the words under **Got an invite code?** and click **Connect**. You both show up on each other's lists.
+2. Open **Add a friend**. **Your code** is **four words**, like `guitar-tiger-river-moon`. Say them out loud, or click **Copy message** for a ready-to-text message with the download link and the code.
+3. They type the words under **Enter a friend's code** (spaces or dashes, any case) and click **Connect**. You both show up on each other's lists.
 
 That's it. Drag any file or folder onto their name. Keep Courier open until they've connected. Each code works **once**; after it's used, a fresh one appears for the next person. (There's also a long code that works on a local network without the internet.)
 
 Received files go to `Courier Received\<friend's name>\`. Both of you need Courier open to transfer.
+
+A friend can also be one of your own devices. You can rename them, pin them to the top, and give them an icon (person, PC, phone or server). A new name only affects the folder for new files; nothing already saved is moved.
 
 ## On your phone (Android)
 
 Android 11 or newer. Download `Courier-android.apk` from the [latest release](https://github.com/DrNoisewater/Courier/releases/latest) and allow your phone to install it.
 
 - **The phone is its own device**, with its own four-word code. Connect it to friends the same way, or to your own PC.
-- **Send** any file with **Send files** on a friend's card, or from any app's **Share** menu. It keeps sending with the app closed.
+- **Send** any file with **Send files** on a friend's page, or from any app's **Share** menu. It keeps sending with the app closed.
 - **Received files** are in `Download/Courier Received`.
 - **The permanent "Courier is running" notification** is what lets friends reach you.
 - **Not on the phone:** shared folders, and starting by itself when the phone restarts.
@@ -30,7 +32,7 @@ Every update is signed, and Courier refuses anything that isn't signed with the 
 
 ## Shared folders (two-way sync)
 
-Every friend card has a **📁 Shared folder** section. Each of you picks a folder **or a whole drive** on your own PC, using Windows' folder picker, and Courier keeps the two mirrored:
+Every friend page has a **Shared folder** tab. Each of you picks a folder **or a whole drive** on your own PC, using Windows' folder picker, and Courier keeps the two mirrored:
 
 - Files you add, change or delete appear on your friend's PC, and theirs on yours. Changes go out within about 5 seconds while you're both online. Anything that happened while one of you was offline syncs when you're both back.
 - **Deleted files are never erased.** They go to `.courier-trash\<date>\` inside the shared folder.
@@ -40,7 +42,7 @@ Every friend card has a **📁 Shared folder** section. Each of you picks a fold
 - Skipped by default: `.git`, `node_modules`, `__pycache__`, `.venv`, `.vs`, `.idea`, temp files, and Windows system folders such as `$RECYCLE.BIN`.
 - Links (symlinks) are never followed, and nothing is ever written outside the folder you picked.
 
-When your friend shares a folder with you, their card lights up with **"Choose where to put it…"**.
+When your friend shares a folder with you, their page shows **"Choose where to put it…"**.
 
 > Tip for code: share the project folder but use git for history. Two people editing the same file at the same moment produces conflict copies, which keep both versions but are annoying to merge by hand.
 
@@ -60,6 +62,8 @@ When your friend shares a folder with you, their card lights up with **"Choose w
 - **Free-space check.** Your friend's PC refuses a file it doesn't have room for before any data is sent, instead of filling the disk partway through.
 - **Stays awake.** Windows won't go to sleep while a transfer is running.
 - **Speed and time left** on every transfer, plus a **Cancel** button.
+- **Progress on both ends.** The receiver sees files arriving too: how many, how much, how fast.
+- **History** of what you sent, received and said, with a folder shown as one line. It's cleared when Courier closes, on purpose: nothing about it is written to disk. Your files stay.
 - **Messages and snippets.** Send links, commands, or code to each other, with a one-click Copy. They're shown as plain text, never run or rendered.
 - **Notifications** when files, messages, or new friends arrive: from the tray on Windows, and from the browser tab elsewhere.
 
@@ -79,7 +83,7 @@ When your friend shares a folder with you, their card lights up with **"Choose w
 | Updates | Each new version is **signed**. Courier refuses anything that isn't signed with the project's key. |
 | Control panel | Listens on `127.0.0.1` only and needs a secret cookie. Host-header and custom-header checks stop websites from controlling it. |
 
-**Optional check:** the code next to a friend's name should match the code at the top of their Courier window.
+**Optional check:** **Their safety code** in a friend's details should match **Your safety code** in their Settings.
 
 ## How two PCs find each other
 
@@ -99,7 +103,7 @@ Only needed if a strict router gets in the way. It runs on an always-on machine 
 
 1. Edit the two addresses in `docker-compose.yml` and deploy it (Portainer stack, or `docker compose up -d --build`). `COURIER_RELAY_PUBLIC` is the address the internet uses to reach your home, ideally a DDNS name. `COURIER_RELAY_LAN` is the server's LAN IP.
 2. Forward TCP **47800** on your router to that server. The relay rejects anything without your relay token.
-3. Copy the `courier-relay1-…` line from the container's log into **Settings → Advanced: relay**. Friends who use your invite codes from then on get it automatically.
+3. Copy the `courier-relay1-…` line from the container's log into the relay box under **Settings → Advanced**. Friends who use your invite codes from then on get it automatically.
 
 ## Speed
 
@@ -131,6 +135,8 @@ outbox.go     files waiting to be sent
 relay.go      relay server and client (optional)
 transfer.go   resumable chunked transfers, connection pool, messages
 sync.go       shared folder sync engine
+history.go    history, kept in memory until Courier closes
+receiving.go  progress of incoming files
 update.go     automatic updates: check, verify, download
 update_pc.go  swapping in the new version, undoing a bad one
 tray_windows.go  tray icon, notifications, folder picker, start with Windows
@@ -149,5 +155,4 @@ Dockerfile, docker-compose.yml   relay for your homelab
 - Edit the ignore list from the UI. It's already stored per share in `config.json`.
 - A "restore from trash" button
 - Optional "ask before accepting" for big files
-- Message history that survives restarts
 - Share a folder with more than one friend

@@ -2,166 +2,262 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Courier</title>
 <link rel="stylesheet" href="/app.css">
 <link rel="icon" type="image/png" href="/favicon.png">
 </head>
 <body>
-<header>
-  <div class="brand"><img src="/favicon.png" class="logo" alt=""> Courier</div>
-  <div class="me">
-    <span id="myName"></span>
-    <code id="myFp" title="Your fingerprint — your friend should see the same code next to your name"></code>
-  </div>
-  <div id="net" class="net"></div>
-  <div class="hdr-actions">
-    <button id="notifyBtn" class="ghost hidden">🔔 Turn on notifications</button>
-    <button id="openFolder" class="ghost">Open received folder</button>
-    <button id="quit" class="ghost danger">Quit</button>
-  </div>
-</header>
+<svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true">
+  <symbol id="i-mail" viewBox="0 0 24 24"><path d="M3 6h18v12H3zM3.5 6.5 12 13l8.5-6.5"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M21 3 3 10.5l7 3 3 7zM10 13.5 21 3"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5 10 17l9-10"/></symbol>
+  <symbol id="i-person" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 20c1-4 4-6 8-6s7 2 8 6"/></symbol>
+  <symbol id="i-pc" viewBox="0 0 24 24"><path d="M3 5h18v11H3zM9 20h6M12 16v4"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 18h2"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24"><path d="M4 4h16v7H4zM4 13h16v7H4zM7.5 7.5h.01M7.5 16.5h.01"/></symbol>
+  <symbol id="i-people" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 19c.8-3.4 3.2-5 6.5-5s5.700 1.600 6.500 5M16 5a3.500 3.500 0 0 1 0 6.500M18 14.500c2 .7 3.200 2.200 3.700 4.500"/></symbol>
+  <symbol id="i-addfriend" viewBox="0 0 24 24"><circle cx="10" cy="8" r="4"/><path d="M3 20c1-4 3.5-6 7-6 1.500 0 2.800.4 3.900 1.100M18 14v6M15 17h6"/></symbol>
+  <symbol id="i-history" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.500-5.800L4 8.500M4 4v4.500h4.500M12 8v4.500l3 2"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6h6l2 2.500h10V19H3z"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v4h4"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v15M6 13l6 6 6-6"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 20V5M6 11l6-6 6 6"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><path d="M9 9h11v11H9zM5 15H4V4h11v1"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.500h.01"/></symbol>
+  <symbol id="i-sync" viewBox="0 0 24 24"><path d="M20 11A8 8 0 0 0 6 7L4 9M4 4v5h5M4 13a8 8 0 0 0 14 4l2-2M20 20v-5h-5"/></symbol>
+</svg>
 
-<main>
-  <section class="col">
-    <div class="card" id="friendsCard">
-      <div class="card-head">
-        <h2>Friends</h2>
-        <button id="refresh" class="ghost small">Refresh status</button>
-      </div>
-      <div id="friends"></div>
+<div id="app">
+  <nav id="side" aria-label="Courier">
+    <div class="brand"><svg class="ic mark"><use href="#i-mail"/></svg><span>Courier</span></div>
+    <button id="sideNet" class="net"></button>
+    <input id="sideSearch" class="field hidden" type="search" placeholder="Search connections" aria-label="Search connections">
+    <ul id="sideList" class="conns"></ul>
+    <div class="sidefoot">
+      <button class="navbtn" data-go="add"><svg class="ic"><use href="#i-addfriend"/></svg><span>Add a friend</span></button>
+      <button class="navbtn" data-go="history"><svg class="ic"><use href="#i-history"/></svg><span>History</span></button>
+      <button class="navbtn" data-go="settings"><svg class="ic"><use href="#i-gear"/></svg><span>Settings</span><i class="badge upd hidden">1</i></button>
+    </div>
+  </nav>
+
+  <main id="main">
+    <section id="scr-home" class="screen scroll">
+      <header class="top">
+        <div class="brand"><svg class="ic mark"><use href="#i-mail"/></svg><h1>Courier</h1></div>
+        <button id="refresh" class="iconbtn" aria-label="Check who's online"><svg class="ic"><use href="#i-sync"/></svg></button>
+      </header>
+      <button id="net" class="net"></button>
+      <ul id="list" class="conns"></ul>
       <div id="noFriends" class="empty hidden">
-        No friends yet. Give someone your four-word code, or type in theirs. Only one of you needs to do it.
+        <p>No connections yet. Add your computer or a friend with four words.</p>
+        <button class="btn" data-go="add">Add a friend</button>
       </div>
-      <label class="check pc-only"><input type="checkbox" id="skipJunk" checked> When sending folders, skip <code>.git</code>, <code>node_modules</code>, <code>__pycache__</code>, <code>.venv</code>, <code>.vs</code></label>
-    </div>
+    </section>
 
-    <div class="card">
-      <h2>Messages</h2>
-      <ul id="messages" class="messages"></ul>
-      <div id="noMessages" class="empty">Send links, commands or code snippets from a friend's card above.</div>
-    </div>
-
-    <div class="card">
-      <h2>Activity</h2>
-      <ul id="events" class="events"></ul>
-      <div id="noEvents" class="empty">Nothing sent or received yet.</div>
-    </div>
-  </section>
-
-  <section class="col side">
-    <div class="card">
-      <h2>Invite someone</h2>
-      <p class="hint">Text these four words to a friend, or just say them out loud. They type them into their Courier and you're connected.</p>
-      <div id="code" class="code"></div>
-      <div class="row">
-        <button id="copyMsg">Copy message</button>
-        <button id="copyCode" class="ghost small">Copy just the code</button>
-        <button id="newInvite" class="ghost small">New code</button>
+    <section id="scr-conn" class="screen">
+      <header class="connhead">
+        <button id="back" class="iconbtn" aria-label="Back to connections"><svg class="ic"><use href="#i-back"/></svg></button>
+        <span id="cAvatar" class="avatar"></span>
+        <div class="who"><h1 id="cName"></h1><div id="cStatus" class="meta"></div></div>
+        <button id="cInfo" class="iconbtn" aria-label="Details: rename, pin, safety code, remove"><svg class="ic"><use href="#i-info"/></svg></button>
+      </header>
+      <div id="tabs" class="tabs" role="tablist">
+        <button role="tab" id="tabChat" data-tab="chat">Chat &amp; files</button>
+        <button role="tab" id="tabShared" data-tab="shared">Shared folder</button>
       </div>
-      <p class="hint">The message includes a link to get Courier. Keep Courier open until they've connected. Each code works <b>once</b>, for one person, and then a new one appears.</p>
-      <details>
-        <summary>Long code (works without the internet)</summary>
-        <textarea id="invite" readonly rows="4"></textarea>
-        <button id="copyInvite" class="small">Copy long code</button>
-      </details>
-    </div>
-
-    <div class="card">
-      <h2>Got an invite code?</h2>
-      <textarea id="friendInvite" rows="2" placeholder="Type the four words, or paste the message"></textarea>
-      <input id="friendName" placeholder="Nickname (optional)">
-      <button id="addFriend">Connect</button>
-      <p id="addMsg" class="hint"></p>
-    </div>
-
-    <div class="card">
-      <h2>Settings</h2>
-      <label>Your name<input id="setName"></label>
-      <details id="relayDetails">
-        <summary>Advanced: relay</summary>
-        <p class="hint">You don't normally need this. It's a fallback for when a router blocks direct connections, and needs a server at home. Paste the relay code from its log. People who use your invite code get the relay automatically.</p>
-        <p id="relayStatus" class="hint"></p>
-        <textarea id="relayCode" rows="3" placeholder="courier-relay1-…"></textarea>
-        <div class="row">
-          <button id="saveRelay" class="small">Use this relay</button>
-          <button id="clearRelay" class="ghost small danger">Remove relay</button>
+      <div id="pChat" class="panel">
+        <div id="cBanner" class="banner hidden"></div>
+        <div id="timeline" class="scroll">
+          <div id="tlEmpty" class="empty hidden">
+            <p>Nothing here since Courier was opened. Send something to get started.</p>
+            <div class="btnrow">
+              <button class="btn sendFiles">Send files</button>
+              <button class="btn ghost sendFolder">Send a folder</button>
+            </div>
+          </div>
+          <div id="tlItems"></div>
         </div>
-        <p id="relayMsg" class="hint"></p>
-      </details>
-      <details>
-        <summary>Advanced: direct address</summary>
-        <label>Address for direct connections
-          <input id="setAdvertise" placeholder="auto">
-          <span class="hint">Blank = auto (<code id="detected"></code>). Courier tries this first, then connects over the internet. Port <code id="port"></code>.</span>
-        </label>
-      </details>
-      <label class="pc-only">Save received files to
-        <div class="row"><input id="setDir"><button id="browseDir" class="ghost small hidden">Browse…</button></div>
-      </label>
-      <label class="check hidden pc-only" id="autostartRow"><input type="checkbox" id="autostart"> Start Courier with Windows (runs quietly in the tray)</label>
-      <button id="saveSettings">Save settings</button>
-      <p id="setMsg" class="hint"></p>
-      <div id="updateBox" class="hidden">
-        <label class="check" id="updateAutoRow"><input type="checkbox" id="updateAuto"> Update Courier automatically</label>
-        <div class="update-row"><span id="updateText" class="hint" role="status"></span><button id="updateBtn" class="ghost small">Check now</button></div>
+        <button id="jump" class="btn small jump hidden">Newest</button>
+        <div id="liveDock" class="live"></div>
+        <div id="sendErr" class="err hidden" role="alert"></div>
+        <div id="composer">
+          <button id="plus" class="round" aria-label="Send files"><svg class="ic"><use href="#i-plus"/></svg></button>
+          <button class="btn ghost sendFiles deskbtn"><svg class="ic"><use href="#i-file"/></svg>Files</button>
+          <button class="btn ghost sendFolder deskbtn"><svg class="ic"><use href="#i-folder"/></svg>Folder</button>
+          <textarea id="msg" class="field" rows="1" placeholder="Message or link" aria-label="Message"></textarea>
+          <button id="msgSend" class="round primary" aria-label="Send message"><svg class="ic"><use href="#i-send"/></svg></button>
+        </div>
       </div>
-    </div>
-  </section>
-</main>
+      <div id="pShared" class="panel scroll hidden">
+        <div class="pad">
+          <div id="shState" class="pill"></div>
+          <p id="shMsg"></p>
+          <p id="shPath" class="mono"></p>
+          <div class="btnrow">
+            <button id="shChoose" class="btn">Choose folder…</button>
+            <button id="shOpen" class="btn ghost">Open</button>
+            <button id="shNow" class="btn ghost">Sync now</button>
+            <button id="shConfirm" class="btn warn">Apply deletions</button>
+            <button id="shStop" class="btn ghost danger">Stop syncing</button>
+          </div>
+        </div>
+      </div>
+      <div id="dropOverlay" class="hidden"><svg class="ic"><use href="#i-down"/></svg><div id="dropText"></div></div>
+    </section>
 
-<template id="friendTpl">
-  <div class="friend">
-    <div class="friend-top">
-      <span class="dot"></span>
-      <div class="who">
-        <div class="fname"></div>
-        <div class="fmeta"><code class="ffp"></code> · <span class="fvia"></span></div>
+    <section id="scr-add" class="screen scroll">
+      <header class="top"><h1>Add a friend</h1></header>
+      <div class="addgrid">
+        <section class="block" aria-labelledby="enterH">
+          <h2 id="enterH">Enter a friend's code</h2>
+          <p class="meta">Type or paste the four words. No dashes needed. A whole invite message works too.</p>
+          <div id="words"></div>
+          <div id="longBox" class="hidden"><svg class="ic"><use href="#i-check"/></svg><span>Long code recognized</span><button id="longClear" class="link">Start over</button></div>
+          <div id="suggest" class="chips"></div>
+          <div id="wordMsg" class="fieldmsg" aria-live="polite"></div>
+          <label for="friendName">Name this connection (optional)</label>
+          <input id="friendName" class="field" maxlength="60" autocomplete="off" placeholder="Home PC, Alex…">
+          <div id="addIcons" class="icons" role="group" aria-label="Icon"></div>
+          <button id="addFriend" class="btn big ghost">Connect</button>
+          <p id="addMsg" class="fieldmsg" role="status"></p>
+          <div id="addResult" class="result hidden">
+            <h3 id="resTitle"></h3>
+            <p id="resSafety"></p>
+            <p class="mono" id="resCode"></p>
+            <button id="resOpen" class="btn big">Open this connection</button>
+          </div>
+        </section>
+        <section class="block envelope" aria-labelledby="yourH">
+          <h2 id="yourH">Your code</h2>
+          <p class="meta">Send these four words to a friend, or say them out loud.</p>
+          <div id="code"></div>
+          <button id="copyMsg" class="btn big">Copy message</button>
+          <div class="btnrow">
+            <button id="copyCode" class="btn ghost">Copy just the code</button>
+            <button id="newInvite" class="btn ghost">New code</button>
+          </div>
+          <p class="meta">Keep Courier open until they've connected. Each code works once, then a new one appears.</p>
+          <p class="meta">Friends will see you as <b id="seeAs"></b> <button id="editName" class="link">Edit</button></p>
+          <details>
+            <summary>Long code (works without the internet)</summary>
+            <textarea id="invite" class="field mono" readonly rows="4" aria-label="Long code"></textarea>
+            <button id="copyInvite" class="btn ghost">Copy long code</button>
+          </details>
+        </section>
       </div>
-      <button class="ghost small danger remove">Remove</button>
-    </div>
-    <ul class="outbox"></ul>
-    <div class="drop">
-      <div>Drop files or folders here to send</div>
-      <div class="drop-actions">
-        <button class="small pickFiles">Choose files</button>
-        <button class="small pickFolder">Choose folder</button>
-      </div>
-      <input type="file" multiple class="hidden fileInput">
-      <input type="file" webkitdirectory class="hidden folderInput">
-    </div>
-    <div class="share">
-      <div class="share-head"><span class="share-title">📁 Shared folder</span><span class="share-state"></span></div>
-      <div class="share-path"></div>
-      <div class="share-msg"></div>
-      <div class="share-actions">
-        <button class="small shareChoose">Choose folder…</button>
-        <button class="ghost small shareOpen">Open</button>
-        <button class="ghost small shareNow">Sync now</button>
-        <button class="small warnbtn shareConfirm">Apply deletions</button>
-        <button class="ghost small danger shareStop">Stop syncing</button>
-      </div>
-    </div>
-    <div class="progress hidden">
-      <div class="bar"><div class="fill"></div></div>
-      <div class="prow"><div class="ptext"></div><button class="ghost small danger cancel hidden">Cancel</button></div>
-    </div>
-    <div class="msgrow">
-      <textarea class="msgInput" rows="1" placeholder="Message, link or code snippet… (Ctrl+Enter to send)"></textarea>
-      <button class="small msgSend">Send</button>
-    </div>
-  </div>
-</template>
+    </section>
 
-<dialog id="shareDlg" aria-labelledby="shareTitle">
+    <section id="scr-history" class="screen scroll">
+      <header class="top"><h1>History</h1><button id="histClear" class="btn ghost small">Clear history</button></header>
+      <div class="pad-x">
+        <p class="meta">Cleared when Courier closes. Your files stay.</p>
+        <input id="histSearch" class="field" type="search" placeholder="Search names and messages" aria-label="Search history">
+        <div class="filters">
+          <div id="histFilter" class="chips" role="group" aria-label="Show">
+            <button data-f="all">All</button><button data-f="in">Received</button><button data-f="out">Sent</button><button data-f="text">Messages</button>
+          </div>
+          <select id="histWho" class="field" aria-label="Connection"></select>
+        </div>
+        <div id="histList"></div>
+        <div id="histEmpty" class="empty hidden"></div>
+        <button id="histMore" class="btn ghost hidden">Show more</button>
+      </div>
+    </section>
+
+    <section id="scr-settings" class="screen scroll">
+      <header class="top"><h1>Settings</h1></header>
+      <div class="pad-x narrow">
+        <label for="setName">Your name</label>
+        <input id="setName" class="field" maxlength="60" autocomplete="off">
+        <div class="fieldmsg" id="errName" role="alert"></div>
+        <p class="meta">Your safety code <span id="myFp" class="mono"></span><br>Friends see it next to your name. It should match on their side.</p>
+
+        <div class="pc-only">
+          <label for="setDir">Received files folder</label>
+          <div class="inline"><input id="setDir" class="field mono"><button id="browseDir" class="btn ghost hidden">Browse…</button></div>
+          <div class="fieldmsg" id="errDir" role="alert"></div>
+          <button id="openFolder" class="btn ghost">Open received folder</button>
+          <label class="check hidden" id="autostartRow"><input type="checkbox" id="autostart"><span>Start Courier with Windows (runs quietly in the tray)</span></label>
+          <label class="check"><input type="checkbox" id="skipJunk" checked><span>When sending folders, skip junk (.git, node_modules, __pycache__, .venv, .vs)</span></label>
+          <label for="theme">Appearance</label>
+          <select id="theme" class="field"><option value="auto">Auto</option><option value="light">Light</option><option value="dark">Dark</option></select>
+        </div>
+        <button id="openFolderA" class="btn ghost android-only">Open received files</button>
+        <button id="notifyBtn" class="btn ghost hidden">Turn on notifications</button>
+
+        <div id="updateBox" class="hidden">
+          <h2>Updates</h2>
+          <label class="check" id="updateAutoRow"><input type="checkbox" id="updateAuto"><span>Update Courier automatically</span></label>
+          <div class="inline"><span id="updateText" role="status"></span><button id="updateBtn" class="btn ghost">Check now</button></div>
+        </div>
+
+        <details id="advanced">
+          <summary>Advanced</summary>
+          <h3>Relay</h3>
+          <p class="meta">You don't normally need this. It's a fallback for when a router blocks direct connections, and needs a server at home. Paste the relay code from its log. People who use your invite code get the relay automatically.</p>
+          <p id="relayStatus" class="meta"></p>
+          <textarea id="relayCode" class="field mono" rows="3" placeholder="courier-relay1-…" aria-label="Relay code"></textarea>
+          <div class="btnrow">
+            <button id="saveRelay" class="btn">Use this relay</button>
+            <button id="clearRelay" class="btn ghost danger">Remove relay</button>
+          </div>
+          <p id="relayMsg" class="fieldmsg" role="status"></p>
+          <h3>Direct address</h3>
+          <input id="setAdvertise" class="field mono" placeholder="auto" aria-label="Address for direct connections">
+          <div class="fieldmsg" id="errAdv" role="alert"></div>
+          <p class="meta">Blank = auto (<span id="detected" class="mono"></span>). Courier tries this first, then connects over the internet. Port <span id="port" class="mono"></span>.</p>
+        </details>
+
+        <button id="quit" class="btn ghost danger quit">Quit Courier</button>
+      </div>
+    </section>
+  </main>
+
+  <button id="overall" class="hidden">
+    <span id="ovText"></span><span id="ovPct"></span>
+    <span class="bar"><span class="fill"></span></span>
+  </button>
+
+  <nav id="tabbar" aria-label="Main">
+    <button data-go="home"><svg class="ic"><use href="#i-people"/></svg><span>Connections</span><i class="badge unread hidden"></i></button>
+    <button data-go="add"><svg class="ic"><use href="#i-addfriend"/></svg><span>Add</span></button>
+    <button data-go="history"><svg class="ic"><use href="#i-history"/></svg><span>History</span></button>
+    <button data-go="settings"><svg class="ic"><use href="#i-gear"/></svg><span>Settings</span><i class="badge upd hidden">1</i></button>
+  </nav>
+
+  <aside id="details" aria-label="Connection details"></aside>
+</div>
+
+<input type="file" multiple id="fileInput" class="hidden">
+<input type="file" webkitdirectory id="folderInput" class="hidden">
+
+<dialog id="sheet" class="sheet"></dialog>
+<dialog id="shareDlg" class="sheet" aria-labelledby="shareTitle">
   <h2 id="shareTitle" tabindex="-1" autofocus></h2>
   <ul id="shareList" class="share-list"></ul>
-  <p id="shareTotal" class="hint"></p>
+  <p id="shareTotal" class="meta"></p>
   <div id="shareFriends"></div>
-  <p id="shareErr" class="hint bad-text" role="alert"></p>
-  <button id="shareCancel" class="ghost">Cancel</button>
+  <p id="shareErr" class="fieldmsg bad" role="alert"></p>
+  <button id="shareCancel" class="btn ghost big">Cancel</button>
 </dialog>
+<dialog id="ask" class="sheet" aria-labelledby="askTitle">
+  <h2 id="askTitle"></h2>
+  <p id="askBody"></p>
+  <input id="askInput" class="field mono hidden" aria-labelledby="askTitle">
+  <div class="btnrow end"><button id="askNo" class="btn ghost">Cancel</button><button id="askOk" class="btn">OK</button></div>
+</dialog>
+<div id="toasts" popover="manual" role="status"></div>
 
+<script src="/core.js"></script>
+<script src="/send.js"></script>
+<script src="/add.js"></script>
+<script src="/views.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

@@ -45,7 +45,12 @@ func (u *UI) sharedSend(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("unknown friend"))
 		return
 	}
-	for _, s := range n.sharedFiles() {
+	files := n.sharedFiles()
+	batch := batchInfo{Batch: randomHex(16), Files: len(files)} // so their end shows one progress bar
+	for _, s := range files {
+		batch.Bytes += s.Size
+	}
+	for _, s := range files {
 		id := randomHex(16)
 		dir := filepath.Join(n.dataDir, "outgoing", id) // one folder each, so names never clash
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -58,7 +63,7 @@ func (u *UI) sharedSend(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, err)
 			return
 		}
-		n.outbox.add(&outItem{ID: id, Key: f.Key, Name: s.Name, Path: p, Size: s.Size, Added: time.Now(), Temp: true})
+		n.outbox.add(&outItem{ID: id, Key: f.Key, Name: s.Name, Path: p, Size: s.Size, Added: time.Now(), Temp: true, batchInfo: batch})
 	}
 	n.wake(f.Key)
 	writeJSON(w, 200, map[string]bool{"ok": true})

@@ -31,12 +31,13 @@ const (
 )
 
 type header struct {
-	Type   string `json:"type"`
-	Name   string `json:"name,omitempty"`
-	Size   int64  `json:"size,omitempty"`
-	ID     string `json:"id,omitempty"`     // file: stable transfer id, enables resume
-	Secret string `json:"secret,omitempty"` // pair only
-	Addr   string `json:"addr,omitempty"`   // pair only
+	Type      string `json:"type"`
+	Name      string `json:"name,omitempty"`
+	Size      int64  `json:"size,omitempty"`
+	ID        string `json:"id,omitempty"`     // file: stable transfer id, enables resume
+	Secret    string `json:"secret,omitempty"` // pair only
+	Addr      string `json:"addr,omitempty"`   // pair only
+	batchInfo        // file: the send it's part of; older versions leave it out
 }
 
 type reply struct {
@@ -56,14 +57,17 @@ type Status struct {
 	Via        string    `json:"via,omitempty"` // "direct", "internet" or "relay"
 }
 
+// Event is something worth a line in the history.
 type Event struct {
-	Time   time.Time `json:"time"`
-	Dir    string    `json:"dir"` // "in", "out" or "pair"
-	Friend string    `json:"friend"`
-	Name   string    `json:"name"`
-	Size   int64     `json:"size"`
-	OK     bool      `json:"ok"`
-	Error  string    `json:"error,omitempty"`
+	Time   time.Time
+	Dir    string // "in", "out", "pair" or "sync"
+	Key    string
+	Friend string
+	Name   string
+	Size   int64
+	OK     bool
+	Error  string
+	Path   string // where a received file was saved
 }
 
 type Node struct {
@@ -73,7 +77,6 @@ type Node struct {
 	mu       sync.Mutex
 	status   map[string]Status
 	route    map[string]string // last route that worked per friend
-	events   []Event
 	ln       net.Listener
 	relayOK  bool
 	relayErr string
@@ -91,14 +94,15 @@ type Node struct {
 	syncStat    map[string]*SyncStatus
 	syncKick    chan string
 	pendingNote map[string][]string
-	messages    []Message
 	active      int // transfers in progress (keeps the PC awake)
 	update      *updater
+	history     *history
+	rx          receiving
 }
 
 func NewNode(id *Identity, store *Store) *Node {
 	return &Node{id: id, store: store, status: map[string]Status{}, route: map[string]string{}, relayKick: make(chan struct{}, 1), outgoing: map[string]*outgoing{},
-		pool: map[string][]*peerConn{}, shares: map[string]*shareState{}, syncStat: map[string]*SyncStatus{}, syncKick: make(chan string, 32), outbox: &outbox{kick: make(chan struct{}, 1)}}
+		pool: map[string][]*peerConn{}, shares: map[string]*shareState{}, syncStat: map[string]*SyncStatus{}, syncKick: make(chan string, 32), outbox: &outbox{kick: make(chan struct{}, 1)}, history: newHistory()}
 }
 
 // MyAddr is the direct address advertised in invite codes.
@@ -417,7 +421,7 @@ func (n *Node) acceptPair(enc *json.Encoder, key string, h header) {
 		return
 	}
 	n.setStatus(key, true, name)
-	n.addEvent(Event{Time: time.Now(), Dir: "pair", Friend: name, Name: "added you as a friend", OK: true})
+	n.addEvent(Event{Time: time.Now(), Dir: "pair", Key: key, Friend: name, Name: "added you as a friend", OK: true})
 	log.Printf("%s (%s) added you as a friend", name, fingerprint(key))
 	enc.Encode(reply{OK: true, Name: n.store.Get().Name})
 }
@@ -492,20 +496,9 @@ func (n *Node) Status(key string) Status {
 }
 
 func (n *Node) addEvent(e Event) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	n.events = append(n.events, e)
-	if len(n.events) > 300 {
-		n.events = n.events[len(n.events)-300:]
+	x := Entry{Time: e.Time, Kind: "file", Dir: e.Dir, Key: e.Key, Friend: e.Friend, Name: e.Name, Size: e.Size, OK: e.OK, Error: e.Error, Path: e.Path}
+	if e.Dir == "pair" || e.Dir == "sync" { // both are things that came to us
+		x.Kind, x.Dir = e.Dir, "in"
 	}
-}
-
-func (n *Node) Events() []Event {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	out := make([]Event, len(n.events))
-	for i, e := range n.events {
-		out[len(out)-1-i] = e
-	}
-	return out
+	n.history.add(x)
 }

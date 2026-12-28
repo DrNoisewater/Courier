@@ -50,17 +50,17 @@ func retryable(err error) bool {
 }
 
 type Message struct {
-	Time   time.Time `json:"time"`
-	Dir    string    `json:"dir"` // "in" or "out"
-	Friend string    `json:"friend"`
-	Key    string    `json:"key"`
-	Text   string    `json:"text"`
+	Time   time.Time
+	Dir    string // "in" or "out"
+	Friend string
+	Key    string
+	Text   string
 }
 
 // ───────────────────────────── receiving ─────────────────────────────
 
 func (n *Node) receiveFile(br *bufio.Reader, enc *json.Encoder, friend Friend, h header) (keep bool) {
-	ev := Event{Time: time.Now(), Dir: "in", Friend: friend.Name, Name: h.Name, Size: h.Size}
+	ev := Event{Time: time.Now(), Dir: "in", Key: friend.Key, Friend: friend.Name, Name: h.Name, Size: h.Size}
 	keep = true
 	fail := func(err error, tell bool) {
 		log.Printf("receive %q from %s: %v", h.Name, friend.Name, err)
@@ -140,15 +140,23 @@ func (n *Node) receiveFile(br *bufio.Reader, enc *json.Encoder, friend Friend, h
 	}
 	n.busy(1)
 	defer n.busy(-1)
+	rx := n.rx.start(friend.Key, h.batchInfo, h.ID, rel, h.Size, offset)
+	outcome := rxFailed
+	defer func() { // success ends it earlier, before the sender hears back
+		if outcome != rxDone {
+			rx.end(outcome)
+		}
+	}()
 	if offset > 0 {
 		log.Printf("resuming %q from %s at %s", rel, friend.Name, humanSize(uint64(offset)))
 	}
 
-	if _, err := readChunks(br, part, offset, h.Size); err != nil {
+	if _, err := readChunks(&rxReader{r: br, h: rx, left: h.Size - offset}, part, offset, h.Size); err != nil {
 		var re remoteError
 		if errors.As(err, &re) {
 			fail(err, true)
 		} else {
+			outcome = rxInterrupted
 			fail(fmt.Errorf("interrupted — will resume: %w", err), false)
 		}
 		return
@@ -164,9 +172,11 @@ func (n *Node) receiveFile(br *bufio.Reader, enc *json.Encoder, friend Friend, h
 	}
 	done = true
 	rp, _ := filepath.Rel(base, final)
-	enc.Encode(reply{OK: true, Saved: filepath.ToSlash(rp)})
-	ev.OK, ev.Name = true, filepath.ToSlash(rp)
+	ev.OK, ev.Name, ev.Path = true, filepath.ToSlash(rp), final
 	n.addEvent(ev)
+	outcome = rxDone
+	rx.end(outcome)
+	enc.Encode(reply{OK: true, Saved: ev.Name})
 	n.notifyReceived(friend.Name, ev.Name)
 	log.Printf("received %s from %s (%s)", final, friend.Name, humanSize(uint64(h.Size)))
 	return true
@@ -200,7 +210,7 @@ func (n *Node) receiveText(br *bufio.Reader, enc *json.Encoder, friend Friend, h
 // readChunks reads verified chunks from offset up to size into out.
 // A corrupt chunk is a remoteError (retrying from scratch won't help the
 // same bytes); a short read means the connection dropped.
-func readChunks(br *bufio.Reader, out io.Writer, offset, size int64) (int64, error) {
+func readChunks(br io.Reader, out io.Writer, offset, size int64) (int64, error) {
 	buf := make([]byte, chunkSize)
 	var sum [32]byte
 	sync, _ := out.(interface{ Sync() error })
@@ -362,13 +372,17 @@ type outgoing struct {
 // OfferFile asks the friend how much of this file they already have.
 // Stream the rest with StreamFile(token, …).
 func (n *Node) OfferFile(key, name, id string, size int64) (token string, offset int64, err error) {
+	return n.offerFile(key, name, id, size, batchInfo{})
+}
+
+func (n *Node) offerFile(key, name, id string, size int64, batch batchInfo) (token string, offset int64, err error) {
 	f, ok := n.store.FriendByKey(key)
 	if !ok {
 		return "", 0, remoteError{"unknown friend"}
 	}
 	fail := func(err error) (string, int64, error) {
 		if !retryable(err) { // dropped connections are retried, not failures
-			n.addEvent(Event{Time: time.Now(), Dir: "out", Friend: f.Name, Name: name, Size: size, Error: err.Error()})
+			n.addEvent(Event{Time: time.Now(), Dir: "out", Key: f.Key, Friend: f.Name, Name: name, Size: size, Error: err.Error()})
 		}
 		return "", 0, err
 	}
@@ -380,7 +394,7 @@ func (n *Node) OfferFile(key, name, id string, size int64) (token string, offset
 		return fail(remoteError{"bad transfer id"})
 	}
 	n.wake(f.Key)
-	pc, rp, err := n.request(f, header{Type: "file", Name: rel, Size: size, ID: id})
+	pc, rp, err := n.request(f, header{Type: "file", Name: rel, Size: size, ID: id, batchInfo: batch})
 	if err != nil {
 		return fail(err)
 	}
@@ -416,7 +430,7 @@ func (n *Node) StreamFile(token string, r io.Reader, length int64) (string, erro
 		return "", errors.New("transfer expired — retrying")
 	}
 	o.expires.Stop()
-	ev := Event{Time: time.Now(), Dir: "out", Friend: o.f.Name, Name: o.name, Size: o.size}
+	ev := Event{Time: time.Now(), Dir: "out", Key: o.f.Key, Friend: o.f.Name, Name: o.name, Size: o.size}
 	saved, err := n.stream(o, r, length)
 	if err == nil {
 		n.putConn(o.f.Key, o.pc)
@@ -462,7 +476,11 @@ func (n *Node) SendFile(key, name string, size int64, r io.Reader) (string, erro
 }
 
 func (n *Node) SendFileID(key, name, id string, size int64, r io.Reader) (string, error) {
-	token, offset, err := n.OfferFile(key, name, id, size)
+	return n.sendFile(key, name, id, size, r, batchInfo{})
+}
+
+func (n *Node) sendFile(key, name, id string, size int64, r io.Reader, batch batchInfo) (string, error) {
+	token, offset, err := n.offerFile(key, name, id, size, batch)
 	if err != nil {
 		return "", err
 	}
@@ -523,22 +541,7 @@ func mustJSON(v any) []byte {
 // ───────────────────────────── helpers ─────────────────────────────
 
 func (n *Node) addMessage(m Message) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	n.messages = append(n.messages, m)
-	if len(n.messages) > 200 {
-		n.messages = n.messages[len(n.messages)-200:]
-	}
-}
-
-func (n *Node) Messages() []Message {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	out := make([]Message, len(n.messages))
-	for i, m := range n.messages {
-		out[len(out)-1-i] = m
-	}
-	return out
+	n.history.add(Entry{Time: m.Time, Kind: "text", Dir: m.Dir, Key: m.Key, Friend: m.Friend, Text: m.Text, Size: int64(len(m.Text)), OK: true})
 }
 
 func (n *Node) busy(d int) {

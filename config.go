@@ -15,6 +15,8 @@ type Friend struct {
 	Addr       string `json:"addr,omitempty"`
 	PairSecret string `json:"pairSecret,omitempty"` // set until they've added us back
 	Share      *Share `json:"share,omitempty"`      // shared folder synced with this friend
+	Pinned     bool   `json:"pinned,omitempty"`     // kept at the top of the list
+	Icon       string `json:"icon,omitempty"`       // "person", "pc", "phone" or "server"
 }
 
 type Config struct {

@@ -1,5 +1,19 @@
 # Status notes
 
+## v0.7.0: new look, history, receive progress, names and icons
+- **Goal:** nothing smushed, phone first (the owner nearly always uses the phone, mostly to reach their own PC and server), and both sides can see what's moving.
+- **Decisions**
+  - History is in memory only (`history.go`), the owner's call: it's gone when Courier closes. "Seen" (unread counts) too. Don't add a history file.
+  - Files of one folder arriving within 2 minutes are one entry. Past 5000 entries or 8 MB of text the oldest go, without bumping `reset`, so the page isn't made to refetch on every new entry.
+  - File headers gained optional `batch`, `files`, `bytes` (`receiving.go`). Older versions ignore or leave them out; an old sender's files count as one batch of unknown size.
+  - `Friend` gained `pinned` and `icon`. Renaming never moves files.
+  - One page, two layouts: phone (one screen at a time, tab bar) and desktop (sidebar, connection, details column). Scripts load in order: `core.js`, `send.js`, `add.js`, `views.js`, `app.js`. Lists update in place (`reconcile`), so a refresh never takes focus or moves a button.
+  - Code boxes wait while a phone keyboard or dictation is still composing. Rewriting the text mid-way makes keyboards repeat words.
+  - No alert/confirm/prompt: our own dialogs.
+- **Checked:** Go tests for grouping, limits, clearing, nothing written to disk, unread, progress across a dropped and resumed file. In Chromium, two real copies plus a real v0.6.0: pairing, a folder with live progress, a message, files both ways between old and new.
+- **Not checked:** a real phone, including `openFile` in `MainActivity.java` and real dictation; drag and drop; Windows.
+- **Known limit:** if a send loses a file for good, or resumes after more than 3 minutes, the receiver's bar stops short and shows "waiting" for 3 minutes before going away.
+
 ## v0.6.0: Android app
 - **Goal:** the same Courier on an Android phone, talking to PCs and other phones with nothing changed on the PC side.
 - **Decisions**

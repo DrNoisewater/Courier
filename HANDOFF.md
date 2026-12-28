@@ -10,7 +10,8 @@
   - A sleeping phone loses its message boards. An alarm wakes it about every 10 minutes and `watchSleep` reconnects, so it can look offline for a while in between.
   - The app must always be signed with the same key, or phones refuse the update. The key is the repo secret `ANDROID_KEYSTORE_B64` (base64 PKCS12, alias `courier`, password `courier-android`). Without it, releases leave the app out.
 - **Checked:** sending a shared file and reconnecting after a network change (Go tests); the phone layout in desktop Chromium with a pretend app around it.
-- **Not checked:** a real phone, in any way. Most likely to need work: battery use, how reachable a sleeping phone is, opening the received folder, recording clips.
+- **Not checked:** a real phone, in any way. Most likely to need work: battery use, how reachable a sleeping phone is, opening the received folder.
+- **Left out on purpose:** recording clips. Phones have their own camera and recorder to share from, and Courier then needs no microphone or camera permission.
 - **Left out for now:** shared folders, starting when the phone restarts, iPhone.
 
 ## v0.5.0: connect with just a code, record clips

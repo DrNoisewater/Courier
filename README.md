@@ -20,7 +20,7 @@ Android 11 or newer. Download `Courier-android.apk` from the [latest release](ht
 - **Send** with **Send files** on a friend's card, or from any app's **Share** menu. It keeps sending with the app closed.
 - **Received files** are in `Download/Courier Received`.
 - **The permanent "Courier is running" notification** is what lets friends reach you.
-- **Not on the phone yet:** shared folders, and starting by itself when the phone restarts.
+- **Not on the phone:** recording clips (use the phone's own camera or recorder and share to Courier), shared folders, and starting by itself when the phone restarts.
 
 ## Recording clips
 

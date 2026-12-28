@@ -197,7 +197,8 @@ function buildFriend(f) {
     refresh();
   };
 
-  card.querySelector(".record").onclick = () => openRecorder(cur());
+  if (ANDROID) card.querySelector(".record").classList.add("hidden"); // phones have their own camera and recorder: share from there
+  else card.querySelector(".record").onclick = () => openRecorder(cur());
 
   // files & folders
   if (ANDROID) {
@@ -676,7 +677,6 @@ window.onSharedFiles = async (key) => {
 // Android's Back button: close whatever is on top. False means nothing was open.
 window.onBack = () => {
   if ($("shareDlg").open) { cancelShare(); return true; }
-  if ($("rec").open) { closeRecorder(); return true; }
   return false;
 };
 

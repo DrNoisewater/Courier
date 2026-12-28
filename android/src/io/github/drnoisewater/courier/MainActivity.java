@@ -9,7 +9,6 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -17,7 +16,6 @@ import android.view.Gravity;
 import android.webkit.JavascriptInterface;
 import android.webkit.JsPromptResult;
 import android.webkit.JsResult;
-import android.webkit.PermissionRequest;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -36,7 +34,7 @@ import java.util.List;
 
 /** A full-screen WebView on the control panel the core serves. */
 public class MainActivity extends Activity {
-    private static final int PICK = 1, CAPTURE = 2, NOTIFY = 3;
+    private static final int PICK = 1, NOTIFY = 2;
 
     private static MainActivity current; // main thread only
 
@@ -46,7 +44,6 @@ public class MainActivity extends Activity {
     private Uri url; // the core's page; null until it has started
     private boolean loaded, telling;
     private String pickKey = "";
-    private PermissionRequest capture;
     private AlertDialog dialog;
 
     @Override
@@ -126,7 +123,7 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
-        s.setMediaPlaybackRequiresUserGesture(false); // the recorder's preview starts after an await
+        s.setMediaPlaybackRequiresUserGesture(false); // received clips start on the tap that opens the player
         web.addJavascriptInterface(new Bridge(), "CourierAndroid");
         web.setWebViewClient(new Client());
         web.setWebChromeClient(new Chrome());
@@ -136,7 +133,6 @@ public class MainActivity extends Activity {
 
     private void dropWeb() {
         if (dialog != null) dialog.dismiss();
-        capture = null;
         loaded = telling = false;
         if (web == null) return;
         root.removeView(web);
@@ -178,29 +174,6 @@ public class MainActivity extends Activity {
 
     private class Chrome extends WebChromeClient {
         @Override
-        public void onPermissionRequest(PermissionRequest request) {
-            if (!ours(request.getOrigin()) || capture != null) {
-                request.deny();
-                return;
-            }
-            List<String> missing = new ArrayList<>();
-            for (String resource : request.getResources()) {
-                String permission = permissionFor(resource);
-                if (permission != null && checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
-                    missing.add(permission);
-                }
-            }
-            capture = request;
-            if (missing.isEmpty()) answerCapture();
-            else requestPermissions(missing.toArray(new String[0]), CAPTURE);
-        }
-
-        @Override
-        public void onPermissionRequestCanceled(PermissionRequest request) {
-            if (request == capture) capture = null;
-        }
-
-        @Override
         public boolean onJsAlert(WebView view, String page, String text, JsResult result) {
             return ask(text, result, null, false);
         }
@@ -231,33 +204,6 @@ public class MainActivity extends Activity {
         if (canCancel) b.setNegativeButton(android.R.string.cancel, (d, which) -> result.cancel());
         dialog = b.show();
         return true;
-    }
-
-    private static String permissionFor(String resource) {
-        return switch (resource) {
-            case PermissionRequest.RESOURCE_AUDIO_CAPTURE -> Manifest.permission.RECORD_AUDIO;
-            case PermissionRequest.RESOURCE_VIDEO_CAPTURE -> Manifest.permission.CAMERA;
-            default -> null;
-        };
-    }
-
-    private void answerCapture() {
-        if (capture == null) return;
-        List<String> granted = new ArrayList<>();
-        for (String resource : capture.getResources()) {
-            String permission = permissionFor(resource);
-            if (permission != null && checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {
-                granted.add(resource);
-            }
-        }
-        if (granted.isEmpty()) capture.deny();
-        else capture.grant(granted.toArray(new String[0]));
-        capture = null;
-    }
-
-    @Override
-    public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
-        if (code == CAPTURE) answerCapture();
     }
 
     private void askToNotify() {
@@ -383,12 +329,6 @@ public class MainActivity extends Activity {
                 start(Intent.createChooser(send, null).putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS,
                         new ComponentName[]{getComponentName()}));
             });
-        }
-
-        /** Nobody touches the screen while playing guitar, and Android cuts the mic when it goes dark. */
-        @JavascriptInterface
-        public void keepScreenOn(boolean on) {
-            runOnUiThread(() -> root.setKeepScreenOn(on));
         }
 
         @JavascriptInterface

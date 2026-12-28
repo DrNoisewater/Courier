@@ -16,7 +16,6 @@ function openRecorder(friend) {
   $("recTo").textContent = friend.name;
   $("recSend").textContent = `Send to ${friend.name}`;
   $("rec").showModal();
-  if (ANDROID) window.CourierAndroid.keepScreenOn(true);
   setup();
 }
 
@@ -57,7 +56,7 @@ async function setup() {
   $("recPreview").classList.toggle("hidden", !video);
   $("recCamRow").classList.toggle("hidden", !video);
   $("recTime").textContent = "0:00";
-  recMsg("Your " + (ANDROID ? "phone" : "browser") + " may ask for permission to use the microphone" + (video ? " and camera." : "."));
+  recMsg("Your browser may ask for permission to use the microphone" + (video ? " and camera." : "."));
   const mic = recall("recMic"), cam = recall("recCam");
   const want = (micId, camId) => ({
     audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: { ideal: 2 }, ...(micId && { deviceId: { exact: micId } }) },
@@ -65,17 +64,16 @@ async function setup() {
   });
   let stream;
   try {
-    if (!navigator.mediaDevices) throw new Error(ANDROID ? "this phone's web view can't record. Update Android System WebView and try again" : "this browser can't record. Open Courier in Chrome, Edge or Firefox");
+    if (!navigator.mediaDevices) throw new Error("this browser can't record. Open Courier in Chrome, Edge or Firefox");
     stream = await navigator.mediaDevices.getUserMedia(want(mic, cam)).catch((e) => {
       if (e.name !== "OverconstrainedError" && e.name !== "NotFoundError") throw e;
       return navigator.mediaDevices.getUserMedia(want()); // remembered device is unplugged
     });
   } catch (e) {
     if (gen !== R.gen) return;
-    const why = { NotAllowedError: ANDROID ? "Courier isn't allowed to use it. Allow it in your phone's settings for Courier, then try again."
-      : "Courier isn't allowed to use it. Click the icon next to the address bar, allow it, then try again.",
+    const why = { NotAllowedError: "Courier isn't allowed to use it. Click the icon next to the address bar, allow it, then try again.",
       NotFoundError: video ? "no microphone or camera was found. Plug one in and try again." : "no microphone was found. Plug one in and try again.",
-      NotReadableError: ANDROID ? "another app is using it. Close that app and try again." : "another program is using it. Close that program and try again." }[e.name] || e.message;
+      NotReadableError: "another program is using it. Close that program and try again." }[e.name] || e.message;
     recMsg("Can't record: " + why, true);
     return;
   }
@@ -278,7 +276,7 @@ async function sendTake() {
   const name = ($("recName").value.trim() || "Clip") + ext;
   $("recSend").disabled = true;
   try {
-    // Goes to disk on this device first, then Courier delivers it when the friend is reachable.
+    // Goes to disk on this PC first, then Courier delivers it when the friend is reachable.
     const r = await fetch(`/api/clip?key=${encodeURIComponent(R.friend.key)}&name=${encodeURIComponent(name)}`, { method: "POST", headers: { "X-Courier": "1" }, body: t.blob });
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
     closeRecorder(true);
@@ -304,4 +302,3 @@ $("recStart").oninput = $("recEnd").oninput = (e) => {
   drawWave();
 };
 $("recStart").onchange = $("recEnd").onchange = makePlayable;
-if (ANDROID) $("rec").addEventListener("close", () => window.CourierAndroid.keepScreenOn(false));

@@ -54,48 +54,13 @@ func main() {
 		fail(fmt.Errorf("can't open control panel on port %d: %w", *uiPort, err))
 	}
 
-	id, err := loadOrCreateIdentity(*dataDir)
+	app, err := startApp(*dataDir, ln)
 	if err != nil {
 		fail(err)
 	}
-	store, err := loadStore(*dataDir)
-	if err != nil {
-		fail(err)
-	}
-	cfg := store.Get()
-
-	node := NewNode(id, store)
-	node.dataDir = *dataDir
-	if err := node.Listen(fmt.Sprintf(":%d", cfg.Port)); err != nil {
-		fail(fmt.Errorf("can't listen on port %d (another program is using it): %w", cfg.Port, err))
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	if !cfg.LANOnly {
-		boards, stun := cfg.Boards, cfg.StunServers
-		if len(boards) == 0 {
-			boards = defaultBoards
-		}
-		if len(stun) == 0 {
-			stun = defaultStun
-		}
-		if err := node.startP2P(ctx, cfg.Port, boards, stun); err != nil {
-			log.Printf("internet connections unavailable: %v", err)
-		}
-	}
-	go node.outboxLoop(ctx.Done())
-	go node.pingLoop(ctx)
-	go node.relayLoop(ctx.Done())
-	go node.keepAwakeLoop(ctx.Done())
-	go node.syncLoop(ctx.Done())
-	go cleanStaleParts(cfg.ReceiveDir)
-
-	ui, err := NewUI(node, *uiPort, *dataDir)
-	if err != nil {
-		fail(err)
-	}
-	srv := &http.Server{Handler: ui.Handler(), ReadHeaderTimeout: 10 * time.Second}
-	go srv.Serve(ln)
+	defer app.stop()
+	node, ui, store := app.node, app.ui, app.node.store
+	id, cfg := node.id, store.Get()
 
 	// Keep the "Start with Windows" entry pointing at this exe if it moved.
 	if autostartSupported && autostartEnabled() {
@@ -154,10 +119,66 @@ func main() {
 	}
 	log.Println("shutting down")
 	stopTray()
-	node.Close()
-	sctx, scancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer scancel()
-	srv.Shutdown(sctx)
+}
+
+// app is Courier itself: everything except the window dressing, which
+// differs between a PC (main) and a phone (jni_android.go).
+type app struct {
+	node *Node
+	ui   *UI
+	stop func()
+}
+
+// startApp gets everything running, with the control panel on ln.
+func startApp(dataDir string, ln net.Listener) (*app, error) {
+	id, err := loadOrCreateIdentity(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	store, err := loadStore(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	cfg := store.Get()
+
+	node := NewNode(id, store)
+	node.dataDir = dataDir
+	ui, err := NewUI(node, ln.Addr().(*net.TCPAddr).Port, dataDir)
+	if err != nil {
+		return nil, err
+	}
+	if err := node.Listen(fmt.Sprintf(":%d", cfg.Port)); err != nil {
+		return nil, fmt.Errorf("can't listen on port %d (another program is using it): %w", cfg.Port, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	if !cfg.LANOnly {
+		boards, stun := cfg.Boards, cfg.StunServers
+		if len(boards) == 0 {
+			boards = defaultBoards
+		}
+		if len(stun) == 0 {
+			stun = defaultStun
+		}
+		if err := node.startP2P(ctx, cfg.Port, boards, stun); err != nil {
+			log.Printf("internet connections unavailable: %v", err)
+		}
+	}
+	go node.outboxLoop(ctx.Done())
+	go node.pingLoop(ctx)
+	go node.relayLoop(ctx.Done())
+	go node.keepAwakeLoop(ctx.Done())
+	go node.syncLoop(ctx.Done())
+	go cleanStaleParts(cfg.ReceiveDir)
+
+	srv := &http.Server{Handler: ui.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	go srv.Serve(ln)
+	return &app{node, ui, func() {
+		node.Close()
+		sctx, scancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer scancel()
+		srv.Shutdown(sctx)
+		cancel()
+	}}, nil
 }
 
 // setupLog writes the log to courier.log in the data folder too — on

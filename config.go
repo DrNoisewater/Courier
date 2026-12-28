@@ -41,6 +41,9 @@ type Store struct {
 	cfg  Config
 }
 
+// Set by the Android app before it starts; empty on a PC.
+var phoneName, phoneReceiveDir string
+
 func loadStore(dir string) (*Store, error) {
 	s := &Store{path: filepath.Join(dir, "config.json")}
 	data, err := os.ReadFile(s.path)
@@ -54,13 +57,18 @@ func loadStore(dir string) (*Store, error) {
 		return nil, err
 	}
 	if s.cfg.Name == "" {
-		s.cfg.Name, _ = os.Hostname()
+		if s.cfg.Name = phoneName; s.cfg.Name == "" {
+			s.cfg.Name, _ = os.Hostname()
+		}
 		if s.cfg.Name == "" {
 			s.cfg.Name = "Me"
 		}
 	}
 	if s.cfg.Port == 0 {
 		s.cfg.Port = 47700
+	}
+	if phoneReceiveDir != "" {
+		s.cfg.ReceiveDir = phoneReceiveDir
 	}
 	if s.cfg.ReceiveDir == "" {
 		home, _ := os.UserHomeDir()

@@ -83,6 +83,9 @@ func (u *UI) Handler() http.Handler {
 	mux.HandleFunc("POST /api/outbox/remove", u.outboxAction)
 	mux.HandleFunc("POST /api/outbox/retry", u.outboxAction)
 	mux.HandleFunc("GET /api/clips", u.clips)
+	mux.HandleFunc("GET /api/shared", u.sharedList)
+	mux.HandleFunc("POST /api/shared/send", u.sharedSend)
+	mux.HandleFunc("POST /api/shared/clear", u.sharedClear)
 	mux.HandleFunc("GET /api/media", u.media)
 	mux.HandleFunc("POST /api/ping", func(w http.ResponseWriter, r *http.Request) {
 		for _, f := range u.node.store.Get().Friends {

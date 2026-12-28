@@ -41,6 +41,19 @@ jobs:
           GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=$V" -o dist/Courier-windows-x64.exe .
           GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags "-s -w -X main.version=$V" -o dist/Courier-mac-arm64 .
           GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.version=$V" -o dist/Courier-linux-x64 .
+      # A release signed with a throwaway key could never be updated, so no secret means no APK.
+      - name: Build APK
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          VERSION: ${{ steps.v.outputs.tag }}
+        run: |
+          if [[ -z "$KEYSTORE_B64" ]]; then
+            echo "::warning::The Android app was left out of this release: the ANDROID_KEYSTORE_B64 signing key secret isn't set."
+            exit 0
+          fi
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" > /dev/null
+          base64 -d <<< "$KEYSTORE_B64" > "$RUNNER_TEMP/courier.p12"
+          KEYSTORE="$RUNNER_TEMP/courier.p12" KEYSTORE_PASS=courier-android android/build.sh
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.v.outputs.tag }}

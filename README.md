@@ -12,6 +12,16 @@ That's it. Drag files or folders onto their name, or press **🎸 Record a clip*
 
 Received files go to `Courier Received\<friend's name>\`. Both of you need Courier open to transfer.
 
+## On your phone (Android)
+
+Android 11 or newer. Download `Courier-android.apk` from the [latest release](https://github.com/DrNoisewater/Courier/releases/latest) and allow your phone to install it.
+
+- **The phone is its own device**, with its own four-word code. Connect it to friends the same way, or to your own PC.
+- **Send** with **Send files** on a friend's card, or from any app's **Share** menu. It keeps sending with the app closed.
+- **Received files** are in `Download/Courier Received`.
+- **The permanent "Courier is running" notification** is what lets friends reach you.
+- **Not on the phone yet:** shared folders, and starting by itself when the phone restarts.
+
 ## Recording clips
 
 Press **Record a clip** on a friend's card to record sound or video and send it, without leaving Courier.
@@ -108,6 +118,7 @@ Requires Go 1.26 or newer. The one dependency is [quic-go](https://github.com/qu
 ```sh
 go test ./...
 GOOS=windows GOARCH=amd64 go build -ldflags "-H windowsgui" -o Courier.exe .
+android/build.sh   # Android app (needs the Android SDK and NDK)
 ```
 
 Every merge to `main` builds Windows, macOS and Linux binaries and publishes a GitHub release. The version comes from `VERSION` (first time) and then bumps the patch number automatically; edit `VERSION` to jump to a new minor or major. Pushing a tag like `v1.0.0` also releases. Dependabot keeps GitHub Actions up to date and its minor/patch PRs merge themselves once checks pass. `Courier relay` runs the relay without Docker.
@@ -130,13 +141,14 @@ paths.go      safe file name handling
 config.go     settings file
 web.go        local control panel API
 ui/           control panel and clip recorder (embedded in the exe)
+android/      the Android app around the same core and control panel
 Dockerfile, docker-compose.yml   relay for your homelab
 ```
 
 ## Ideas for next versions
 
 - Open a port on the router automatically (UPnP), so one strict router stops being a problem
-- Phones: record or pick a video on your phone and send it through Courier
+- Shared folders on phones
 - Edit the ignore list from the UI. It's already stored per share in `config.json`.
 - A "restore from trash" button
 - Optional "ask before accepting" for big files

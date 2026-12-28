@@ -320,6 +320,18 @@ func (n *Node) request(f Friend, h header) (*peerConn, reply, error) {
 	}
 }
 
+// closePool drops all waiting connections, dead or alive.
+func (n *Node) closePool() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, list := range n.pool {
+		for _, pc := range list {
+			pc.c.Close()
+		}
+	}
+	clear(n.pool)
+}
+
 func (n *Node) closeIdle() {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -532,7 +544,11 @@ func (n *Node) Messages() []Message {
 func (n *Node) busy(d int) {
 	n.mu.Lock()
 	n.active += d
+	first := d > 0 && n.active == 1
 	n.mu.Unlock()
+	if first {
+		preventSleep() // a phone may be about to doze off; keepAwakeLoop does the rest
+	}
 }
 
 func (n *Node) Busy() bool {

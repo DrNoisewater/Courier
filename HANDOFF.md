@@ -1,5 +1,18 @@
 # Status notes
 
+## v0.6.0: Android app
+- **Goal:** the same Courier on an Android phone, talking to PCs and other phones with nothing changed on the PC side.
+- **Decisions**
+  - The Go core runs inside the app as a library (`jni_android.go`, `phone_android.go`), and the app shows the normal control panel in a web view. One protocol, one UI. `startApp` in main.go is the shared startup.
+  - Plain Java and `android/build.sh`, no Gradle or AndroidX: nothing third-party to keep up to date.
+  - Files picked or shared are copied into the app first, then go through the clips outbox. Android only lends a file briefly, and this keeps sending with the app closed. It costs temporary space the size of the files.
+  - Android 11+ won't let Go list the phone's addresses, so the app passes them in. It also reports network changes; `networkChanged` drops dead links and reconnects.
+  - A sleeping phone loses its message boards. An alarm wakes it about every 10 minutes and `watchSleep` reconnects, so it can look offline for a while in between.
+  - The app must always be signed with the same key, or phones refuse the update. The key is the repo secret `ANDROID_KEYSTORE_B64` (base64 PKCS12, alias `courier`, password `courier-android`). Without it, releases leave the app out.
+- **Checked:** sending a shared file and reconnecting after a network change (Go tests); the phone layout in desktop Chromium with a pretend app around it.
+- **Not checked:** a real phone, in any way. Most likely to need work: battery use, how reachable a sleeping phone is, opening the received folder, recording clips.
+- **Left out for now:** shared folders, starting when the phone restarts, iPhone.
+
 ## v0.5.0: connect with just a code, record clips
 - **Goal:** two friends, one app, one code. No account, no server to run, nothing sent through a website.
 - **Decisions**

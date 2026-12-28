@@ -105,3 +105,63 @@ details summary { cursor: pointer; color: var(--muted); font-size: 12px; margin:
 button:disabled { opacity: .5; cursor: default; }
 .code { font: 600 19px ui-monospace, Consolas, monospace; text-align: center; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 14px 8px; margin: 8px 0 10px; user-select: all; overflow-wrap: anywhere; }
 .side .row { flex-wrap: wrap; }
+
+/* files handed over by the Android app */
+#shareDlg { width: min(460px, calc(100vw - 24px)); background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 18px; }
+#shareDlg::backdrop { background: rgba(0, 0, 0, .6); }
+.share-list { list-style: none; margin: 0; padding: 0; }
+.share-list li { display: flex; gap: 10px; padding: 4px 0; font-size: 13px; }
+.share-list .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.share-list .s, .share-list .more { color: var(--muted); font-size: 12px; }
+.share-to { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; margin-top: 8px; text-align: left; background: var(--panel2) !important; }
+.share-to .who > span { display: block; overflow-wrap: anywhere; white-space: normal; }
+#shareTitle:focus { outline: none; }
+#shareCancel { width: 100%; min-height: 44px; }
+.sendFiles { width: 100%; margin-top: 10px; min-height: 48px; font-size: 15px; }
+.stopped { padding: 40px; }
+
+/* The Android app, at any width: finger-sized, and no zoom when typing */
+.android button { min-height: 44px; }
+.android textarea, .android input:not([type]), .android .msgrow textarea, .android #rec select { font-size: 16px; }
+.android .pc-only, .android .share, .android #notifyBtn { display: none !important; }
+
+/* Phones and very narrow windows */
+@media (max-width: 600px) {
+  header { flex-wrap: wrap; gap: 6px 10px; padding: 8px 12px; }
+  .brand { white-space: nowrap; }
+  .me { flex: 1 1 calc(100% - 130px); min-width: 0; gap: 8px; justify-content: flex-end; } /* fills row one */
+  #myName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .me code { flex: none; }
+  .net { flex: 1; }
+  .hdr-actions { gap: 6px; flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }
+  .hdr-actions button { font-size: 13px; padding: 8px 10px; }
+  main { gap: 12px; padding: 12px; grid-template-columns: minmax(0, 1fr); }
+  .col { gap: 12px; }
+  .card { padding: 12px; }
+  .friend { padding: 10px; }
+  button, button.small { min-height: 44px; }
+  textarea, input:not([type]), input[type=text], .msgrow textarea, #rec select { font-size: 16px; min-height: 44px; }
+  label.check, details summary { min-height: 44px; }
+  details summary { line-height: 44px; margin: 0; }
+  label.check input { width: 20px; height: 20px; flex: none; }
+  .side .row > button { flex: 1 1 auto; }
+  .outbox li, .clip-row { flex-wrap: wrap; }
+  .outbox .n, .clips .n { flex: 1 1 100%; }
+  .outbox .s, .clips .s { flex: 1; }
+  .events li { grid-template-columns: 60px 16px minmax(0, 1fr) auto; gap: 6px; }
+  .events .n { white-space: normal; overflow-wrap: anywhere; overflow: visible; }
+  .events .err { overflow-wrap: anywhere; }
+  .ptext { white-space: normal; overflow-wrap: anywhere; }
+  .mhead .who { min-width: 0; overflow-wrap: anywhere; }
+  #rec { width: calc(100vw - 16px); max-width: none; max-height: calc(100vh - 16px); padding: 12px; }
+  #rec h2 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+  .rec-head { gap: 8px; }
+  .rec-head button { min-width: 44px; }
+  .tabs { margin: 8px 0; }
+  .tabs button { flex: 1; }
+  #rec video { max-height: 26vh; }
+  .rec-go { margin: 8px 0; }
+  #recWave { height: 70px; }
+  #rec input[type=range] { height: 36px; }
+  #recReview .row > button { flex: 1; }
+}

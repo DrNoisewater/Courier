@@ -4,6 +4,11 @@ const JUNK = new Set([".git", "node_modules", "__pycache__", ".venv", ".vs"]);
 const PARALLEL = 3;     // files uploaded at once per friend
 const MAX_TRIES = 40;   // with backoff ≈ 35 minutes of retrying per file
 
+// Inside the Android app the page is the whole app, and Java does a few things
+// for it (file picker, share sheet, clipboard). Absent on PCs.
+const ANDROID = !!window.CourierAndroid;
+if (ANDROID) document.documentElement.classList.add("android");
+
 async function api(method, path, body) {
   const r = await fetch(path, {
     method,
@@ -61,9 +66,10 @@ async function refresh() {
   }
   if (s.me.tray) $("notifyBtn").classList.add("hidden"); // Windows notifications come from the tray
   renderFriends(s.friends);
+  if ($("shareDlg").open) paintShareFriends();
   renderEvents(s.events);
   renderMessages(s.messages);
-  if (!s.me.tray) notifyNew(s.events, s.messages);
+  if (!s.me.tray && !ANDROID) notifyNew(s.events, s.messages);
 }
 
 function renderNet(net, relay) {
@@ -111,12 +117,13 @@ function renderFriends(friends) {
     dot.title = f.online ? "Online" : "Offline — Courier isn't running on their side";
     card.querySelector(".fvia").textContent = f.pending ? "connecting…" : f.online ? (f.via === "relay" ? "online via relay" : f.via === "direct" || f.via === "internet" ? "online · direct" : "online") : "offline";
     card.querySelector(".record").disabled = f.pending;
+    if (ANDROID) card.querySelector(".sendFiles").disabled = f.pending;
     renderShare(card, f);
     renderOutbox(card, f);
   }
 }
 
-// Recorded clips on their way to this friend.
+// Clips and files waiting to be delivered to this friend.
 function renderOutbox(card, f) {
   const items = (S.outbox || []).filter((o) => o.key === f.key);
   card.querySelector(".outbox").replaceChildren(...items.map((o) => {
@@ -141,6 +148,12 @@ function renderShare(card, f) {
   const msg = card.querySelector(".share-msg"), path = card.querySelector(".share-path");
   const show = (cls, on) => card.querySelector(cls).classList.toggle("hidden", !on);
   const sy = f.sync || {};
+  if (ANDROID) { // no shared folders on phones yet; only say so if the friend offered one
+    const note = card.querySelector(".no-sync");
+    note.textContent = `${f.name} shared a folder with you. Shared folders only work on PCs for now.`;
+    note.classList.toggle("hidden", !(f.share || sy.remoteShare));
+    return;
+  }
   box.classList.toggle("highlight", !f.share && sy.remoteShare);
   if (!f.share) {
     st.textContent = ""; st.className = "share-state";
@@ -179,7 +192,7 @@ function buildFriend(f) {
   card.querySelector(".ffp").textContent = f.fingerprint;
   if (f.pending) card.querySelector(".friend-top").after(el("div", "pending", `Waiting for ${f.name} to open Courier to finish connecting…`));
   card.querySelector(".remove").onclick = async () => {
-    if (!confirm(`Remove ${f.name}? They won't be able to send you files anymore, and folder sync with them stops (your files stay).`)) return;
+    if (!confirm(`Remove ${f.name}? They won't be able to send you files anymore${ANDROID ? "." : ", and folder sync with them stops (your files stay)."}`)) return;
     await api("POST", "/api/friends/remove?key=" + encodeURIComponent(f.key));
     refresh();
   };
@@ -187,15 +200,12 @@ function buildFriend(f) {
   card.querySelector(".record").onclick = () => openRecorder(cur());
 
   // files & folders
-  const drop = card.querySelector(".drop");
-  const fileInput = card.querySelector(".fileInput"), folderInput = card.querySelector(".folderInput");
-  card.querySelector(".pickFiles").onclick = () => fileInput.click();
-  card.querySelector(".pickFolder").onclick = () => folderInput.click();
-  fileInput.onchange = () => { enqueue(f, [...fileInput.files].map((x) => ({ file: x, path: x.name }))); fileInput.value = ""; };
-  folderInput.onchange = () => { enqueue(f, filterJunk([...folderInput.files].map((x) => ({ file: x, path: x.webkitRelativePath || x.name })))); folderInput.value = ""; };
-  drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
-  drop.ondragleave = () => drop.classList.remove("over");
-  drop.ondrop = async (e) => { e.preventDefault(); drop.classList.remove("over"); enqueue(f, filterJunk(await filesFromDrop(e.dataTransfer))); };
+  if (ANDROID) {
+    const send = el("button", "sendFiles", "Send files");
+    send.onclick = () => window.CourierAndroid.pickFiles(f.key);
+    card.querySelector(".drop").replaceWith(send);
+    card.querySelector(".share").after(el("div", "no-sync hint hidden"));
+  } else wireDrop(card, f);
   card.querySelector(".cancel").onclick = () => {
     const q = queues.get(f.key);
     if (!q || !q.workers || !confirm("Cancel the remaining transfers? Partly sent files resume if you send them again later.")) return;
@@ -213,6 +223,7 @@ function buildFriend(f) {
     catch (e) { alert("Couldn't send: " + e.message); }
     msgSend.disabled = false;
   };
+  if (ANDROID) msgInput.placeholder = "Message or link…";
   msgSend.onclick = sendMsg;
   msgInput.onkeydown = (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendMsg(); } };
   msgInput.oninput = () => { msgInput.rows = Math.min(10, Math.max(1, msgInput.value.split("\n").length)); };
@@ -230,6 +241,19 @@ function buildFriend(f) {
     await api("POST", "/api/share", { key: f.key, path: "" }); refresh();
   };
   return card;
+}
+
+// Drag and drop, and the file and folder buttons (PCs).
+function wireDrop(card, f) {
+  const drop = card.querySelector(".drop");
+  const fileInput = card.querySelector(".fileInput"), folderInput = card.querySelector(".folderInput");
+  card.querySelector(".pickFiles").onclick = () => fileInput.click();
+  card.querySelector(".pickFolder").onclick = () => folderInput.click();
+  fileInput.onchange = () => { enqueue(f, [...fileInput.files].map((x) => ({ file: x, path: x.name }))); fileInput.value = ""; };
+  folderInput.onchange = () => { enqueue(f, filterJunk([...folderInput.files].map((x) => ({ file: x, path: x.webkitRelativePath || x.name })))); folderInput.value = ""; };
+  drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
+  drop.ondragleave = () => drop.classList.remove("over");
+  drop.ondrop = async (e) => { e.preventDefault(); drop.classList.remove("over"); enqueue(f, filterJunk(await filesFromDrop(e.dataTransfer))); };
 }
 
 async function chooseShare(f) {
@@ -507,7 +531,7 @@ function renderMessages(msgs) {
     head.append(el("span", m.dir, m.dir === "in" ? "↓" : "↑"), el("span", "who", `${m.dir === "in" ? "from" : "to"} ${m.friend} · ${hhmm(m.time)}`));
     const copy = el("button", "ghost small", "Copy");
     copy.onclick = async () => {
-      try { await navigator.clipboard.writeText(m.text); copy.textContent = "Copied ✓"; } catch { copy.textContent = "Copy failed"; }
+      try { await writeClipboard(m.text); copy.textContent = "Copied ✓"; } catch { copy.textContent = "Copy failed"; }
       setTimeout(() => (copy.textContent = "Copy"), 1500);
     };
     head.append(copy);
@@ -538,7 +562,7 @@ function notifyNew(events, msgs) {
   }
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { unread = 0; document.title = "Courier"; } });
-if ("Notification" in window && Notification.permission === "default") $("notifyBtn").classList.remove("hidden");
+if (!ANDROID && "Notification" in window && Notification.permission === "default") $("notifyBtn").classList.remove("hidden");
 $("notifyBtn").onclick = async () => {
   const p = await Notification.requestPermission();
   $("notifyBtn").classList.add("hidden");
@@ -547,19 +571,31 @@ $("notifyBtn").onclick = async () => {
 
 // ---------- buttons ----------
 const DOWNLOAD = "https://github.com/DrNoisewater/Courier/releases/latest/download/Courier-windows-x64.exe";
+const APK = "https://github.com/DrNoisewater/Courier/releases/latest/download/Courier-android.apk";
+async function writeClipboard(text) {
+  if (ANDROID) return window.CourierAndroid.copy(text);
+  await navigator.clipboard.writeText(text);
+}
 async function copyText(btn, text) {
-  try { await navigator.clipboard.writeText(text); }
+  try { await writeClipboard(text); }
   catch { const t = el("textarea", "", text); document.body.append(t); t.select(); document.execCommand("copy"); t.remove(); }
   const label = btn.textContent;
   btn.textContent = "Copied ✓"; btn.disabled = true;
   setTimeout(() => { btn.textContent = label; btn.disabled = false; }, 1500);
 }
-$("copyMsg").onclick = (e) => copyText(e.target, `Let's send each other files with Courier. No sign-up.
+const inviteMessage = () => `Let's send each other files with Courier. No sign-up.
 
-1. Get it (Windows): ${DOWNLOAD}
+1. Get it:
+Windows: ${DOWNLOAD}
+Android: ${APK}
 2. Open it and type this under "Got an invite code?":
 
-${S.me.code}`);
+${S.me.code}`;
+$("copyMsg").onclick = (e) => copyText(e.target, inviteMessage());
+if (ANDROID) {
+  $("copyMsg").textContent = "Share invite";
+  $("copyMsg").onclick = () => { if (S) window.CourierAndroid.shareText(inviteMessage()); };
+}
 $("copyCode").onclick = (e) => copyText(e.target, S.me.code);
 $("copyInvite").onclick = (e) => copyText(e.target, S.me.invite);
 $("friendInvite").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); $("addFriend").click(); } };
@@ -607,16 +643,113 @@ $("autostart").onchange = async () => {
   refresh();
 };
 $("refresh").onclick = async () => { await api("POST", "/api/ping"); refresh(); };
-$("openFolder").onclick = () => api("POST", "/api/open").catch((e) => alert(e.message));
+$("openFolder").onclick = () => ANDROID ? window.CourierAndroid.openReceived() : api("POST", "/api/open").catch((e) => alert(e.message));
 $("quit").onclick = async () => {
-  if (!confirm("Quit Courier? Friends can't send you files and folder sync stops until you start it again.")) return;
+  if (!confirm(ANDROID ? "Quit Courier? Friends can't send you files until you open it again."
+    : "Quit Courier? Friends can't send you files and folder sync stops until you start it again.")) return;
   await api("POST", "/api/quit").catch(() => {});
+  if (ANDROID) return document.body.replaceChildren(el("p", "stopped", "Courier has stopped.")); // the app closes itself
   document.body.innerHTML = "<p style='padding:40px'>Courier has stopped. You can close this tab.</p>";
 };
+
+// ---------- files handed over by the Android app ----------
+let shareFiles = [];       // waiting in Courier for a friend to be picked
+let shareSig = "", shareBusy = false;
+
+// The app has copied files in. With a key they're for that friend; without one
+// (the phone's Share menu) we ask who.
+window.onSharedFiles = async (key) => {
+  try {
+    if (key) {
+      await api("POST", "/api/shared/send?key=" + encodeURIComponent(key));
+      await refresh();
+      return;
+    }
+    const { files } = await api("GET", "/api/shared");
+    if (!files || !files.length) return;
+    for (let i = 0; !S && i < 60; i++) { await refresh(); if (!S) await sleep(500); }
+    if (!S) throw new Error("Courier isn't answering. Close it and open it again.");
+    openShare(files);
+  } catch (e) { alert("Couldn't send: " + e.message); }
+};
+
+// Android's Back button: close whatever is on top. False means nothing was open.
+window.onBack = () => {
+  if ($("shareDlg").open) { cancelShare(); return true; }
+  if ($("rec").open) { closeRecorder(); return true; }
+  return false;
+};
+
+function openShare(files) {
+  shareFiles = files;
+  const n = files.length, shown = 5;
+  $("shareTitle").textContent = `Send ${n} file${n === 1 ? "" : "s"} to…`;
+  const rows = files.slice(0, shown).map((f) => {
+    const li = el("li");
+    li.append(el("span", "n", f.name), el("span", "s", fmtSize(f.size)));
+    return li;
+  });
+  if (n > shown) rows.push(el("li", "more", `and ${n - shown} more`));
+  $("shareList").replaceChildren(...rows);
+  $("shareTotal").textContent = n === 1 ? "" : "Total: " + fmtSize(files.reduce((a, f) => a + f.size, 0));
+  $("shareErr").textContent = "";
+  shareSig = "";
+  paintShareFriends();
+  if (!$("shareDlg").open) $("shareDlg").showModal();
+}
+
+function paintShareFriends() {
+  const friends = (S && S.friends) || [];
+  const sig = JSON.stringify([shareBusy, friends.map((f) => [f.key, f.name, f.online, f.pending])]);
+  if (sig === shareSig) return; // don't replace buttons under a finger
+  shareSig = sig;
+  if (!friends.length) {
+    $("shareFriends").replaceChildren(el("p", "empty", "No friends in Courier yet. Connect with someone first, then share the files again."));
+    return;
+  }
+  $("shareFriends").replaceChildren(...friends.map((f) => {
+    const b = el("button", "ghost share-to"), who = el("span", "who");
+    who.append(el("span", "fname", f.name),
+      el("span", "fmeta", f.pending ? "still connecting…" : f.online ? "online" : `sends when ${f.name} is online`));
+    b.append(el("span", f.online && !f.pending ? "dot on" : "dot"), who);
+    b.disabled = f.pending || shareBusy;
+    b.onclick = () => sendShare(f.key);
+    return b;
+  }));
+}
+
+async function sendShare(key) {
+  if (shareBusy || !shareFiles.length) return;
+  shareBusy = true; paintShareFriends();
+  $("shareCancel").disabled = true;
+  $("shareErr").textContent = "";
+  try {
+    await api("POST", "/api/shared/send?key=" + encodeURIComponent(key));
+    shareFiles = [];
+    $("shareDlg").close();
+    await refresh();
+    const card = cards.get(key);
+    if (card) card.scrollIntoView({ block: "center" });
+  } catch (e) { $("shareErr").textContent = "⚠ Couldn't send: " + e.message; }
+  shareBusy = false; $("shareCancel").disabled = false;
+  paintShareFriends();
+}
+
+async function cancelShare() {
+  if (shareBusy) return;
+  shareFiles = [];
+  $("shareDlg").close();
+  try { await api("POST", "/api/shared/clear"); }
+  catch (e) { alert("Couldn't cancel: " + e.message); }
+}
+$("shareCancel").onclick = cancelShare;
+$("shareDlg").oncancel = (e) => { e.preventDefault(); cancelShare(); };
 
 // Stop the browser from opening files dropped outside a drop zone.
 window.addEventListener("dragover", (e) => e.preventDefault());
 window.addEventListener("drop", (e) => e.preventDefault());
 
 refresh();
-setInterval(refresh, 2000);
+// On a phone the app often sits in the background: don't use battery on a page nobody sees.
+setInterval(() => { if (!ANDROID || !document.hidden) refresh(); }, 2000);
+if (ANDROID) document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });

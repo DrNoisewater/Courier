@@ -33,7 +33,7 @@
       <div id="noFriends" class="empty hidden">
         No friends yet. Give someone your four-word code, or type in theirs. Only one of you needs to do it.
       </div>
-      <label class="check"><input type="checkbox" id="skipJunk" checked> When sending folders, skip <code>.git</code>, <code>node_modules</code>, <code>__pycache__</code>, <code>.venv</code>, <code>.vs</code></label>
+      <label class="check pc-only"><input type="checkbox" id="skipJunk" checked> When sending folders, skip <code>.git</code>, <code>node_modules</code>, <code>__pycache__</code>, <code>.venv</code>, <code>.vs</code></label>
     </div>
 
     <div class="card hidden" id="clipsCard">
@@ -101,10 +101,10 @@
           <span class="hint">Blank = auto (<code id="detected"></code>). Courier tries this first, then connects over the internet. Port <code id="port"></code>.</span>
         </label>
       </details>
-      <label>Save received files to
+      <label class="pc-only">Save received files to
         <div class="row"><input id="setDir"><button id="browseDir" class="ghost small hidden">Browse…</button></div>
       </label>
-      <label class="check hidden" id="autostartRow"><input type="checkbox" id="autostart"> Start Courier with Windows (runs quietly in the tray)</label>
+      <label class="check hidden pc-only" id="autostartRow"><input type="checkbox" id="autostart"> Start Courier with Windows (runs quietly in the tray)</label>
       <button id="saveSettings">Save settings</button>
       <p id="setMsg" class="hint"></p>
     </div>
@@ -182,6 +182,15 @@
     <label>Name<input id="recName" maxlength="80"></label>
     <div class="row"><button id="recSend">Send</button><button id="recAgain" class="ghost">Record again</button></div>
   </div>
+</dialog>
+
+<dialog id="shareDlg" aria-labelledby="shareTitle">
+  <h2 id="shareTitle" tabindex="-1" autofocus></h2>
+  <ul id="shareList" class="share-list"></ul>
+  <p id="shareTotal" class="hint"></p>
+  <div id="shareFriends"></div>
+  <p id="shareErr" class="hint bad-text" role="alert"></p>
+  <button id="shareCancel" class="ghost">Cancel</button>
 </dialog>
 
 <script src="/app.js"></script>

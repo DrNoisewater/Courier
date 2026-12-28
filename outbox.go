@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -39,6 +40,7 @@ type outItem struct {
 	Size  int64     `json:"size"`
 	Added time.Time `json:"added"`
 	Error string    `json:"error,omitempty"` // refused by the friend's side: needs a person
+	Temp  bool      `json:"temp,omitempty"`  // Path is our own copy: delete it when done
 
 	sent    int64
 	sending bool
@@ -114,7 +116,7 @@ func (o *outbox) add(it *outItem) {
 	o.poke()
 }
 
-// drop takes an item off the list. The recording itself stays on disk.
+// drop takes an item off the list. A recording itself stays on disk.
 func (o *outbox) drop(id string) { o.dropWhere(func(it *outItem) bool { return it.ID == id }) }
 
 func (o *outbox) dropFriend(key string) {
@@ -128,12 +130,19 @@ func (o *outbox) dropWhere(match func(*outItem) bool) {
 	for _, it := range o.items {
 		if match(it) {
 			it.removed = true // stops it mid-send
+			it.cleanUp()
 			continue
 		}
 		keep = append(keep, it)
 	}
 	o.items = keep
 	o.save()
+}
+
+func (it *outItem) cleanUp() {
+	if it.Temp {
+		os.RemoveAll(filepath.Dir(it.Path))
+	}
 }
 
 func (o *outbox) retry(id string) {
@@ -158,6 +167,13 @@ func (n *Node) outboxLoop(stop <-chan struct{}) {
 			log.Printf("reading outbox: %v", err)
 		}
 		o.items = append(saved, o.items...)
+	}
+	outgoing := filepath.Join(n.dataDir, "outgoing")
+	copies, _ := os.ReadDir(outgoing)
+	for _, c := range copies { // left behind by a crash (see shared.go)
+		if !slices.ContainsFunc(o.items, func(it *outItem) bool { return it.ID == c.Name() }) {
+			os.RemoveAll(filepath.Join(outgoing, c.Name()))
+		}
 	}
 	o.mu.Unlock()
 	t := time.NewTicker(5 * time.Second)
@@ -191,7 +207,7 @@ func (n *Node) sendQueued(it *outItem) {
 	err := func() error {
 		f, err := os.Open(it.Path)
 		if err != nil {
-			return remoteError{"the recording was moved or deleted"}
+			return remoteError{"the file was moved or deleted"}
 		}
 		defer f.Close()
 		_, err = n.SendFileID(it.Key, it.Name, it.ID, it.Size, &outReader{File: f, o: o, it: it})
@@ -205,6 +221,7 @@ func (n *Node) sendQueued(it *outItem) {
 	}
 	switch {
 	case err == nil:
+		it.cleanUp()
 		keep := o.items[:0]
 		for _, x := range o.items {
 			if x != it {

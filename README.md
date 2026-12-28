@@ -6,7 +6,7 @@ Private, encrypted file sharing between friends. No account, no website, no clou
 
 1. You and your friend both open `Courier.exe`.
 2. Open **Add a friend**. **Your code** is **four words**, like `guitar-tiger-river-moon`. Say them out loud, or click **Copy message** for a ready-to-text message with the download link and the code.
-3. They type the words under **Enter a friend's code** (spaces or dashes, any case) and click **Connect**. You both show up on each other's lists.
+3. They type the words under **Enter a friend's code** (just the letters: Courier finishes each word and moves on by itself) and click **Connect**. You both show up on each other's lists.
 
 That's it. Drag any file or folder onto their name. Keep Courier open until they've connected. Each code works **once**; after it's used, a fresh one appears for the next person. (There's also a long code that works on a local network without the internet.)
 

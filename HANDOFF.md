@@ -9,6 +9,7 @@
   - `Friend` gained `pinned` and `icon`. Renaming never moves files.
   - One page, two layouts: phone (one screen at a time, tab bar) and desktop (sidebar, connection, details column). Scripts load in order: `core.js`, `send.js`, `add.js`, `views.js`, `app.js`. Lists update in place (`reconcile`), so a refresh never takes focus or moves a button.
   - Code boxes wait while a phone keyboard or dictation is still composing. Rewriting the text mid-way makes keyboards repeat words.
+  - Typing a code (`typed` in `add.js`): a word that can only be one thing is finished and the next box takes over; letters that can't belong start the next word, so no spaces are needed. After a guess, typing rhythm decides whether late letters end the last word (slow typist) or start the next one. Simulated with random codes at nine typing styles: all 100% except stopping mid-word without spaces, about 97%.
   - No alert/confirm/prompt: our own dialogs.
 - **Checked:** Go tests for grouping, limits, clearing, nothing written to disk, unread, progress across a dropped and resumed file. In Chromium, two real copies plus a real v0.6.0: pairing, a folder with live progress, a message, files both ways between old and new.
 - **Not checked:** a real phone, including `openFile` in `MainActivity.java` and real dictation; drag and drop; Windows.

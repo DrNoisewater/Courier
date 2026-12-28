@@ -218,6 +218,9 @@ details[open] > :not(summary) { margin-bottom: 8px; }
 .word { position: relative; }
 .word .field { padding-right: 34px; min-height: 52px; }
 .word .tick { position: absolute; right: 8px; top: 15px; color: var(--green); display: none; }
+.wordend { position: absolute; inset: 0; display: flex; align-items: center; padding-left: 15px; font-size: 16px; color: var(--muted); pointer-events: none; white-space: pre; overflow: hidden; }
+.wordend i { visibility: hidden; font-style: normal; }
+.wordend b { font-weight: inherit; }
 .word.ok .tick { display: block; }
 .word.ok .field { border-color: var(--green); }
 .word.wrong .field { border-color: var(--amber); }

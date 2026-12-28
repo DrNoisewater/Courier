@@ -11,7 +11,7 @@
   - The app must always be signed with the same key, or phones refuse the update. The key is the repo secret `ANDROID_KEYSTORE_B64` (base64 PKCS12, alias `courier`, password `courier-android`). Without it, releases leave the app out.
 - **Checked:** sending a shared file and reconnecting after a network change (Go tests); the phone layout in desktop Chromium with a pretend app around it.
 - **Not checked:** a real phone, in any way. Most likely to need work: battery use, how reachable a sleeping phone is, opening the received folder.
-- **Left out on purpose:** recording clips. Phones have their own camera and recorder to share from, and Courier then needs no microphone or camera permission.
+- **Clips are gone**, recorder and player both (added in v0.5.0, removed here from PCs and phones). The user's rule: Courier is for sending files, of any kind, so nothing treats sound or video specially. Don't bring them back. The outbox stays because phones send through it, and clips still queued from v0.5.0 go out. Old recordings stay on disk in `My recordings`.
 - **Left out for now:** shared folders, starting when the phone restarts, iPhone.
 
 ## v0.5.0: connect with just a code, record clips

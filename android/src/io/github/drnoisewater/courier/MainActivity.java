@@ -123,7 +123,6 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
-        s.setMediaPlaybackRequiresUserGesture(false); // received clips start on the tap that opens the player
         web.addJavascriptInterface(new Bridge(), "CourierAndroid");
         web.setWebViewClient(new Client());
         web.setWebChromeClient(new Chrome());

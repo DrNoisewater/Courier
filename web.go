@@ -79,14 +79,11 @@ func (u *UI) Handler() http.Handler {
 		u.node.store.Update(func(c *Config) error { c.renewInvite(); return nil })
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	})
-	mux.HandleFunc("POST /api/clip", u.saveClip)
 	mux.HandleFunc("POST /api/outbox/remove", u.outboxAction)
 	mux.HandleFunc("POST /api/outbox/retry", u.outboxAction)
-	mux.HandleFunc("GET /api/clips", u.clips)
 	mux.HandleFunc("GET /api/shared", u.sharedList)
 	mux.HandleFunc("POST /api/shared/send", u.sharedSend)
 	mux.HandleFunc("POST /api/shared/clear", u.sharedClear)
-	mux.HandleFunc("GET /api/media", u.media)
 	mux.HandleFunc("POST /api/ping", func(w http.ResponseWriter, r *http.Request) {
 		for _, f := range u.node.store.Get().Friends {
 			u.node.wake(f.Key)
@@ -120,7 +117,7 @@ func (u *UI) guard(next http.Handler) http.Handler {
 			return
 		}
 		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; media-src 'self' blob:")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Cache-Control", "no-store")

@@ -116,14 +116,13 @@ function renderFriends(friends) {
     dot.classList.toggle("on", f.online && !f.pending);
     dot.title = f.online ? "Online" : "Offline — Courier isn't running on their side";
     card.querySelector(".fvia").textContent = f.pending ? "connecting…" : f.online ? (f.via === "relay" ? "online via relay" : f.via === "direct" || f.via === "internet" ? "online · direct" : "online") : "offline";
-    card.querySelector(".record").disabled = f.pending;
     if (ANDROID) card.querySelector(".sendFiles").disabled = f.pending;
     renderShare(card, f);
     renderOutbox(card, f);
   }
 }
 
-// Clips and files waiting to be delivered to this friend.
+// Files waiting to be delivered to this friend.
 function renderOutbox(card, f) {
   const items = (S.outbox || []).filter((o) => o.key === f.key);
   card.querySelector(".outbox").replaceChildren(...items.map((o) => {
@@ -196,9 +195,6 @@ function buildFriend(f) {
     await api("POST", "/api/friends/remove?key=" + encodeURIComponent(f.key));
     refresh();
   };
-
-  if (ANDROID) card.querySelector(".record").classList.add("hidden"); // phones have their own camera and recorder: share from there
-  else card.querySelector(".record").onclick = () => openRecorder(cur());
 
   // files & folders
   if (ANDROID) {
@@ -446,42 +442,12 @@ function paintProgress(key) {
   pt.textContent = text; pt.title = text;
 }
 
-// ---------- clips ----------
-const mediaURL = (c) => "/api/media?path=" + encodeURIComponent(c.path);
-let clipSig = "";
-async function loadClips() {
-  const list = await api("GET", "/api/clips").catch(() => null);
-  if (!list) return;
-  const sig = JSON.stringify(list.map((c) => [c.path, c.size]));
-  if (sig === clipSig) return;
-  clipSig = sig;
-  $("clipsCard").classList.toggle("hidden", !list.length);
-  const ul = $("clips"), old = new Map([...ul.children].map((li) => [li.dataset.key, li]));
-  ul.replaceChildren(...list.map((c) => {
-    const key = c.path + c.size;
-    if (old.has(key)) return old.get(key); // don't interrupt one that's playing
-    const li = el("li"), row = el("div", "clip-row"), b = el("button", "small", "▶ Play");
-    li.dataset.key = key;
-    row.append(b, el("span", "n", c.name.split("/").pop()), el("span", "s", `${c.from ? "from " + c.from : "you"} · ${new Date(c.time).toLocaleDateString([], { month: "short", day: "numeric" })} ${hhmm(c.time)} · ${fmtSize(c.size)}`));
-    row.querySelector(".n").title = c.name;
-    b.onclick = () => {
-      const p = el(c.video ? "video" : "audio");
-      p.controls = p.autoplay = true; p.src = mediaURL(c);
-      p.onerror = () => p.replaceWith(el("div", "hint", "This browser can't play this file. Use Open received folder to play it in another app."));
-      li.append(p); b.disabled = true;
-    };
-    li.append(row);
-    return li;
-  }));
-}
-
 // ---------- activity ----------
 let eventSig = "";
 function renderEvents(events) {
   const sig = events.length + ":" + (events[0] ? events[0].time : "");
   if (sig === eventSig) return;
   eventSig = sig;
-  loadClips();
   const ul = $("events");
   ul.replaceChildren();
   $("noEvents").classList.toggle("hidden", events.length > 0);

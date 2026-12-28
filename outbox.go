@@ -1,36 +1,21 @@
 package main
 
-// Recorded clips. A clip is saved to disk the moment you press Send, then
-// delivered as soon as the friend is reachable, even if that's after the
-// control panel was closed or Courier restarted.
+// The outbox: files already on disk that go out as soon as the friend is
+// reachable, even if that's after the control panel was closed or Courier
+// restarted. Phones send everything this way (see shared.go).
 
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
-	"io/fs"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
 )
-
-// recordingsDir sits inside the received-files folder, next to the friends' folders.
-const recordingsDir = "My recordings"
-
-// mediaTypes can be played in the control panel. Nothing else is served from
-// disk, so a file a friend sends can never run as a web page.
-var mediaTypes = map[string]string{
-	".wav": "audio/wav", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac", ".flac": "audio/flac",
-	".ogg": "audio/ogg", ".opus": "audio/ogg", ".weba": "audio/webm",
-	".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/mp4", ".webm": "video/webm",
-}
 
 type outItem struct {
 	ID    string    `json:"id"`
@@ -116,7 +101,7 @@ func (o *outbox) add(it *outItem) {
 	o.poke()
 }
 
-// drop takes an item off the list. A recording itself stays on disk.
+// drop takes an item off the list. The file itself stays, unless it was our own copy.
 func (o *outbox) drop(id string) { o.dropWhere(func(it *outItem) bool { return it.ID == id }) }
 
 func (o *outbox) dropFriend(key string) {
@@ -267,49 +252,6 @@ func (r *outReader) Seek(off int64, whence int) (int64, error) {
 
 // ───────────────────────────── control panel ─────────────────────────────
 
-func (u *UI) saveClip(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	f, ok := u.node.store.FriendByKey(q.Get("key"))
-	if !ok {
-		writeErr(w, 400, errors.New("unknown friend"))
-		return
-	}
-	name := safeSegment(strings.TrimSpace(q.Get("name")))
-	if mediaTypes[strings.ToLower(filepath.Ext(name))] == "" {
-		writeErr(w, 400, errors.New("not a recording"))
-		return
-	}
-	dir := filepath.Join(u.node.store.Get().ReceiveDir, recordingsDir)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		writeErr(w, 500, err)
-		return
-	}
-	if free, err := diskFree(dir); err == nil && r.ContentLength > 0 && uint64(r.ContentLength)+spaceMargin > free {
-		writeErr(w, 507, errors.New("not enough disk space to save the recording"))
-		return
-	}
-	tmp, err := os.CreateTemp(dir, ".courier-*.part")
-	if err != nil {
-		writeErr(w, 500, err)
-		return
-	}
-	size, err := io.Copy(tmp, r.Body)
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	var final string
-	if err == nil {
-		final, err = placeFile(tmp.Name(), filepath.Join(dir, name))
-	}
-	if err != nil {
-		os.Remove(tmp.Name())
-		writeErr(w, 500, fmt.Errorf("couldn't save the recording: %w", err))
-		return
-	}
-	u.node.outbox.add(&outItem{ID: randomHex(16), Key: f.Key, Name: filepath.Base(final), Path: final, Size: size, Added: time.Now()})
-	writeJSON(w, 200, map[string]bool{"ok": true})
-}
-
 func (u *UI) outboxAction(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
 	if strings.HasSuffix(r.URL.Path, "/retry") {
@@ -318,65 +260,4 @@ func (u *UI) outboxAction(w http.ResponseWriter, r *http.Request) {
 		u.node.outbox.drop(id)
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
-}
-
-// clips lists the newest recordings and other playable files, yours and your friends'.
-func (u *UI) clips(w http.ResponseWriter, r *http.Request) {
-	type clip struct {
-		Path  string    `json:"path"`
-		Name  string    `json:"name"`
-		From  string    `json:"from"` // "" = recorded here
-		Video bool      `json:"video"`
-		Size  int64     `json:"size"`
-		Time  time.Time `json:"time"`
-	}
-	root := u.node.store.Get().ReceiveDir
-	out := []clip{}
-	visited := 0
-	filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if visited++; visited > 20000 {
-			return fs.SkipAll
-		}
-		if err != nil || !d.Type().IsRegular() {
-			return nil
-		}
-		typ := mediaTypes[strings.ToLower(filepath.Ext(p))]
-		rel, rerr := filepath.Rel(root, p)
-		if typ == "" || rerr != nil {
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil {
-			return nil
-		}
-		rel = filepath.ToSlash(rel)
-		from, name, ok := strings.Cut(rel, "/")
-		if !ok {
-			return nil
-		}
-		if from == recordingsDir {
-			from = ""
-		}
-		out = append(out, clip{rel, name, from, strings.HasPrefix(typ, "video/"), info.Size(), info.ModTime()})
-		return nil
-	})
-	sort.Slice(out, func(i, j int) bool { return out[i].Time.After(out[j].Time) })
-	writeJSON(w, 200, out[:min(len(out), 30)])
-}
-
-func (u *UI) media(w http.ResponseWriter, r *http.Request) {
-	root := u.node.store.Get().ReceiveDir
-	rel := filepath.FromSlash(r.URL.Query().Get("path"))
-	typ := mediaTypes[strings.ToLower(filepath.Ext(rel))]
-	p := filepath.Join(root, rel)
-	if typ == "" || !filepath.IsLocal(rel) || !realWithin(root, filepath.Dir(p)) {
-		http.Error(w, "not found", 404)
-		return
-	}
-	if st, err := os.Lstat(p); err != nil || !st.Mode().IsRegular() {
-		http.Error(w, "not found", 404)
-		return
-	}
-	w.Header().Set("Content-Type", typ)
-	http.ServeFile(w, r, p)
 }

@@ -8,7 +8,7 @@ Private, encrypted file sharing between friends. No account, no website, no clou
 2. Your invite code is **four words**, like `guitar-tiger-river-moon`. Say them out loud, or click **Copy message** for a ready-to-text message with the download link and the code.
 3. They type the words under **Got an invite code?** and click **Connect**. You both show up on each other's lists.
 
-That's it. Drag files or folders onto their name, or press **🎸 Record a clip**. Keep Courier open until they've connected. Each code works **once**; after it's used, a fresh one appears for the next person. (There's also a long code that works on a local network without the internet.)
+That's it. Drag any file or folder onto their name. Keep Courier open until they've connected. Each code works **once**; after it's used, a fresh one appears for the next person. (There's also a long code that works on a local network without the internet.)
 
 Received files go to `Courier Received\<friend's name>\`. Both of you need Courier open to transfer.
 
@@ -17,23 +17,10 @@ Received files go to `Courier Received\<friend's name>\`. Both of you need Couri
 Android 11 or newer. Download `Courier-android.apk` from the [latest release](https://github.com/DrNoisewater/Courier/releases/latest) and allow your phone to install it.
 
 - **The phone is its own device**, with its own four-word code. Connect it to friends the same way, or to your own PC.
-- **Send** with **Send files** on a friend's card, or from any app's **Share** menu. It keeps sending with the app closed.
+- **Send** any file with **Send files** on a friend's card, or from any app's **Share** menu. It keeps sending with the app closed.
 - **Received files** are in `Download/Courier Received`.
 - **The permanent "Courier is running" notification** is what lets friends reach you.
-- **Not on the phone:** recording clips (use the phone's own camera or recorder and share to Courier), shared folders, and starting by itself when the phone restarts.
-
-## Recording clips
-
-Press **Record a clip** on a friend's card to record sound or video and send it, without leaving Courier.
-
-- **Made for instruments.** Browsers normally "clean up" a microphone for voice calls, which ruins a guitar. Courier turns all of that off.
-- **Full quality.** Sound is saved as 24-bit WAV, ready to drop into a DAW. Video is MP4 where the browser supports it, otherwise WebM.
-- **Pick your input**: microphone or audio interface. A level bar warns you before you're too loud. If a guitar only comes in on one side, sound recordings are saved so they play in the middle.
-- **Trims itself.** Courier suggests cutting the silence before the first note and after the last one rings out. Drag the sliders to change it, listen back, then send.
-- **Friend offline? Send anyway.** The clip is saved in `Courier Received\My recordings\` and goes out by itself when they're online, even if you closed the page or restarted your PC in between.
-- **Plays in Courier.** Clips you send and receive are listed under **Clips** with a Play button.
-
-Sound recordings stop at 20 minutes, video at 30.
+- **Not on the phone:** shared folders, and starting by itself when the phone restarts.
 
 ## Shared folders (two-way sync)
 
@@ -132,7 +119,7 @@ node.go       friend-to-friend protocol: pairing, send, receive, routing
 code.go       four-word invite codes
 signal.go     finding friends: sealed notes on public message boards
 p2p.go        direct connections through home routers (STUN, hole punching, QUIC)
-outbox.go     recorded clips: saving, queueing, playback
+outbox.go     files waiting to be sent
 relay.go      relay server and client (optional)
 transfer.go   resumable chunked transfers, connection pool, messages
 sync.go       shared folder sync engine
@@ -140,7 +127,7 @@ tray_windows.go  tray icon, notifications, folder picker, start with Windows
 paths.go      safe file name handling
 config.go     settings file
 web.go        local control panel API
-ui/           control panel and clip recorder (embedded in the exe)
+ui/           control panel (embedded in the exe)
 android/      the Android app around the same core and control panel
 Dockerfile, docker-compose.yml   relay for your homelab
 ```
